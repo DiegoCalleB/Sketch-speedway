@@ -29,6 +29,7 @@ import {
 } from '../utils/tracks';
 import { stepVehiclePhysics, resolveCarCollisions } from '../utils/vehiclePhysics';
 import { useGameStore } from '../store/gameStore';
+import { tutorialSeen, markTutorialSeen } from '../utils/progress';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -143,6 +144,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   // 3D TV Broadcast Replay states
   const isReplaying = useGameStore((s) => s.isReplaying);
   const [isReplayPaused, setIsReplayPaused] = useState(false);
+  const [isRacePaused, setIsRacePaused] = useState(false);
+  const isRacePausedRef = useRef(false);
+  const pauseStartedAtRef = useRef(0);
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => !tutorialSeen());
+  const segmentSnapshotsRef = useRef<{ sector: number; length: number }[]>([]);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
   const isReplayPausedRef = useRef(false);
   const replaySpeedRef = useRef(1);
@@ -367,6 +373,55 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
   }, [phase, track, players]);
 
+  const toggleRacePause = () => {
+    if (phase !== 'racing' || useGameStore.getState().isReplaying) return;
+    if (!isRacePausedRef.current) {
+      isRacePausedRef.current = true;
+      pauseStartedAtRef.current = performance.now();
+      setIsRacePaused(true);
+      audio.stopAll();
+      haptics.lightTap();
+    } else {
+      // Shift every race clock by the paused duration so times stay honest.
+      const pausedMs = performance.now() - pauseStartedAtRef.current;
+      raceStartTimeRef.current += pausedMs;
+      carsStateRef.current.forEach((c) => {
+        c.lapStartTime += pausedMs;
+      });
+      isRacePausedRef.current = false;
+      setIsRacePaused(false);
+      players.forEach((p) => audio.startEngine(p.id));
+      haptics.lightTap();
+    }
+  };
+
+  // Undo the last completed track segment of the stroke being drawn
+  // (segments are fixed as each checkpoint gate is crossed).
+  const handleUndoSegment = () => {
+    const current = drawnPointsRef.current;
+    if (current.length <= 1) return;
+    const stack = segmentSnapshotsRef.current;
+    let keepLength = 1;
+    let newSector = 0;
+    if (stack.length >= 2) {
+      const prev = stack[stack.length - 2];
+      keepLength = prev.length;
+      newSector = prev.sector;
+      segmentSnapshotsRef.current = stack.slice(0, -1);
+    } else {
+      segmentSnapshotsRef.current = [];
+    }
+    const truncated = current.slice(0, Math.max(1, keepLength));
+    drawnPointsRef.current = truncated;
+    setDrawnPoints([...truncated]);
+    drawingSectorProgressRef.current = newSector;
+    setDrawingSectorProgress(newSector);
+    setHasDrawnPoints(truncated.length > 1);
+    setActiveSpeed(null);
+    haptics.lightTap();
+    audio.playBeep(300, 0.06, 'sine');
+  };
+
   const startRaceCountdown = async () => {
     const sessionId = ++raceSessionIdRef.current;
     isRacingRef.current = false;
@@ -563,6 +618,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
   const runSimulationLoop = () => {
     if (!isRacingRef.current) return;
+    if (isRacePausedRef.current && useGameStore.getState().phase !== 'racing') {
+      isRacePausedRef.current = false;
+      setIsRacePaused(false);
+    }
 
     const now = performance.now();
     const dtMs = now - lastFrameTimeRef.current;
@@ -587,6 +646,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     // Allow freezing 3D replay at any frame while still rotating/switching cameras!
     if (useGameStore.getState().isReplaying && isReplayPausedRef.current) {
+      animationFrameRef.current = requestAnimationFrame(runSimulationLoop);
+      return;
+    }
+
+    // User pause: freeze physics and keep the frame clock honest.
+    if (isRacePausedRef.current && !useGameStore.getState().isReplaying) {
+      lastFrameTimeRef.current = now;
       animationFrameRef.current = requestAnimationFrame(runSimulationLoop);
       return;
     }
@@ -696,7 +762,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           performanceScore: pTel ? Math.round((pTel.apexScore + pTel.smoothnessScore) / 2) : 82,
           lapTimes: recordedLaps,
           bestLap: bestLapMs,
-          totalLaps: activeTotalLaps
+          totalLaps: activeTotalLaps,
+          chassisHealth: Math.round(c.chassisHealth ?? 100)
         };
       });
 
@@ -1174,6 +1241,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // ignore pointer capture error
     }
 
+    if (showTutorial) {
+      setShowTutorial(false);
+      markTutorialSeen();
+    }
+    segmentSnapshotsRef.current = [];
+
     setShowGuide(false);
     setDrawingError(null);
     setIsDrawing(true);
@@ -1305,6 +1378,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         currentSector++;
         drawingSectorProgressRef.current = currentSector;
         setDrawingSectorProgress(currentSector);
+        segmentSnapshotsRef.current = [
+          ...segmentSnapshotsRef.current.filter((snap) => snap.sector < currentSector),
+          { sector: currentSector, length: activePath.length }
+        ];
         haptics.sectorPass();
       } else {
         break;
@@ -2003,6 +2080,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               </button>
             )}
 
+            {/* User pause during Racing */}
+            {phase === 'racing' && !countdownValue && (
+              <button
+                type="button"
+                onClick={toggleRacePause}
+                className="bg-slate-950/90 hover:bg-slate-900 active:scale-95 border border-rose-500/50 hover:border-rose-400 text-rose-300 text-[10px] sm:text-xs font-mono font-extrabold px-2 py-1.5 sm:px-2.5 min-h-[34px] rounded-lg flex items-center gap-1 cursor-pointer shadow-lg transition-all"
+                title="Pausar la carrera"
+              >
+                {isRacePaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{isRacePaused ? 'SEGUIR' : 'PAUSA'}</span>
+              </button>
+            )}
+
             {/* Desktop Live Lap Counter Pill during Racing (compact mobile shows it cleanly in the right leaderboard + bottom dock) */}
             {phase === 'racing' && (
               <div className="hidden sm:flex bg-slate-950/95 border border-amber-500/50 text-white text-xs font-mono px-2.5 py-1.5 min-h-[34px] rounded-lg items-center gap-1.5 shadow-lg">
@@ -2024,6 +2114,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   S{drawingSectorProgress}/{track.checkpoints.length}
                 </span>
               </div>
+            )}
+
+            {/* Undo last drawn segment (fixed at each checkpoint) */}
+            {phase === 'drawing' && !isDrawingBlockedByReady && drawingSectorProgress > 0 && (
+              <button
+                type="button"
+                onClick={handleUndoSegment}
+                className="bg-slate-950/90 hover:bg-slate-900 active:scale-95 border border-cyan-500/50 hover:border-cyan-400 text-cyan-300 text-[10px] sm:text-xs font-mono font-extrabold px-2 py-1.5 sm:px-2.5 min-h-[34px] rounded-lg flex items-center gap-1 cursor-pointer shadow-lg transition-all"
+                title="Borrar el último tramo dibujado (desde el último checkpoint)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>DESHACER TRAMO</span>
+              </button>
             )}
           </div>
 
@@ -2400,6 +2503,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
             <div className="bg-slate-950/95 border border-amber-400/60 text-amber-300 font-mono font-extrabold text-[11px] sm:text-sm px-3.5 py-1.5 rounded-xl shadow-2xl whitespace-nowrap">
               {lapBannerText}
+            </div>
+          </div>
+        )}
+
+        {/* Pause overlay */}
+        {phase === 'racing' && isRacePaused && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px]">
+            <div className="flex flex-col items-center gap-3 bg-slate-900 border border-slate-700 rounded-2xl px-6 py-5 shadow-2xl">
+              <span className="text-white font-black text-lg tracking-wide">⏸ PAUSA</span>
+              <button
+                type="button"
+                onClick={toggleRacePause}
+                className="min-h-[48px] px-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-slate-950" /> Seguir corriendo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  isRacePausedRef.current = false;
+                  setIsRacePaused(false);
+                  useGameStore.getState().restartToDrawing();
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-xs flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" /> Reiniciar y volver a dibujar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* First-run one-line tutorial */}
+        {phase === 'drawing' && showTutorial && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
+            <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl whitespace-nowrap">
+              ✏️ Dibuja tu camino y suelta para correr
             </div>
           </div>
         )}

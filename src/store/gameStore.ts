@@ -101,12 +101,13 @@ interface GameState {
   stopReplay: () => void;
   clearDrawnPaths: () => void;
   restartGame: () => void;
+  restartToDrawing: () => void;
   goToMenu: () => void;
 }
 
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
-  selectedTrack: TRACKS[0],
+  selectedTrack: TRACKS.find((t) => t.id === 'oval') || TRACKS[0],
   gameMode: 'ai',
   totalLaps: 3,
   lightingPreset: 'day',
@@ -324,6 +325,26 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   clearDrawnPaths: () => {
+    set((state) => ({
+      players: state.players.map((p) => ({
+        ...p,
+        drawnPath: [],
+        lapPaths: [],
+        isReady: p.isAI,
+        finished: false,
+        raceTime: 0,
+        disqualified: false
+      })),
+      raceResults: null,
+      telemetries: {},
+      activePlayerIndex: 0,
+      isReplaying: false,
+      phase: 'drawing'
+    }));
+  },
+
+  restartToDrawing: () => {
+    // Instant rematch: same track/mode/laps/players, straight back to drawing.
     set((state) => ({
       players: state.players.map((p) => ({
         ...p,

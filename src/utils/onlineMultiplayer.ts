@@ -88,13 +88,44 @@ class OnlineMultiplayerClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<OnlineEventListener>();
   private reconnectTimer: number | null = null;
+  private connectionWanted: boolean = false;
   public clientId: string = '';
   public currentRoom: OnlineRoomState | null = null;
   public publicRooms: PublicRoomSummary[] = [];
   public connected: boolean = false;
 
+  /** Mark the online hub as open: only now may the WebSocket connect. */
+  ensureConnected() {
+    this.connectionWanted = true;
+    this.connect();
+  }
+
+  /** Hub closed: drop the socket unless we are inside a room (race in progress). */
+  releaseConnection() {
+    if (this.currentRoom) return;
+    this.connectionWanted = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    if (this.connected) {
+      this.connected = false;
+      this.emit({ type: 'connection:status' });
+    }
+  }
+
   connect() {
     if (typeof window === 'undefined') return;
+    if (!this.connectionWanted) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -131,7 +162,7 @@ class OnlineMultiplayerClient {
       socket.onclose = () => {
         this.connected = false;
         this.emit({ type: 'connection:status' });
-        if (this.reconnectTimer === null) {
+        if (this.connectionWanted && this.reconnectTimer === null) {
           this.reconnectTimer = window.setTimeout(() => {
             this.reconnectTimer = null;
             this.connect();
@@ -145,7 +176,11 @@ class OnlineMultiplayerClient {
 
   subscribe(listener: OnlineEventListener): () => void {
     this.listeners.add(listener);
-    this.connect();
+    // NOTE: subscribing no longer opens the socket. The connection is only
+    // established when the online hub is opened (ensureConnected) or an
+    // explicit send happens, so solo/AI/local play never touches the network
+    // and the app never enters a reconnect loop when there is no /ws server
+    // (e.g. inside the Capacitor wrapper).
     return () => {
       this.listeners.delete(listener);
     };
@@ -156,7 +191,7 @@ class OnlineMultiplayerClient {
   }
 
   send(payload: Record<string, unknown>) {
-    this.connect();
+    this.ensureConnected();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
     } else {
