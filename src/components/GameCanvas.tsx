@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { PerspectiveCamera } from '@react-three/drei';
 import {
   Point,
@@ -68,30 +68,136 @@ import { ProjectedCarScreenPoint } from './ThreeGame/renderLayers';
 import * as THREE from 'three';
 
 // ---------------------------------------------------------------------------
-// Scene loading gate (2026-12-26): the circuit used to appear "in layers"
-// because heavy scene parts (instanced meshes, PMREM environment, shadow
-// setup) landed across the first painted frames with no cover. This probe
-// counts real rendered frames inside the Canvas; the parent keeps an honest
-// loading overlay up until the scene for the current loadKey has rendered
-// several complete frames, then reveals everything at once (with a fade).
+// Scene loading gate — ROUND 2 (2026-12-26). Round 1 (layout-effect
+// instancing + a probe counting 4 frames) was NOT enough on a real Galaxy
+// S23: the circuit still appeared "in phases". Root cause found in three.js
+// itself: on Android Chrome (ANGLE + KHR_parallel_shader_compile) GLSL
+// programs link in the background in the GPU process, so the first frames
+// are "rendered" while whole material groups are still missing on screen —
+// each group pops in when its program finishes linking. The round-1 probe
+// also counted frames at priority 0, i.e. BEFORE PostProcessingEffects
+// (priority 1) actually rendered them, and nothing pre-uploaded the many
+// procedural CanvasTextures, which first-bind (upload) on first visible use.
+//
+// This gate therefore only opens when ALL of the following are true for the
+// current loadKey:
+//   (a) the scene is fully mounted (this component remounts per loadKey and
+//       its effect runs after every sibling layout effect: instancing,
+//       PMREM environment, light layers),
+//   (b) every texture in the scene has been uploaded to the GPU
+//       (gl.initTexture over every material property + shader uniforms),
+//   (c) every shader program in the scene — both render layers, culled or
+//       not — has been pre-compiled AND the driver reports it ready
+//       (gl.compileAsync, which polls KHR_parallel_shader_compile
+//       completion; sync gl.compile fallback), and
+//   (d) 6 further frames have been rendered by the real pipeline AFTER
+//       warmup (counted at priority 2, after the priority-1 render pass),
+//       which also warms the shadow maps and any per-pass program variants.
+// A 7 s timeout keeps the gate honest but never traps the player.
 // ---------------------------------------------------------------------------
-const SceneReadyProbe: React.FC<{
+const SceneWarmupGate: React.FC<{
   loadKey: string;
+  onWarmed: (key: string) => void;
   onReady: (key: string) => void;
-}> = ({ loadKey, onReady }) => {
+}> = ({ loadKey, onWarmed, onReady }) => {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  const warmedRef = useRef(false);
   const framesRef = useRef(0);
-  const keyRef = useRef(loadKey);
-  if (keyRef.current !== loadKey) {
-    keyRef.current = loadKey;
+  const readySentRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    warmedRef.current = false;
     framesRef.current = 0;
-  }
+    readySentRef.current = false;
+
+    const warmup = async () => {
+      try {
+        // (b) Upload every texture in the scene to the GPU up-front.
+        const seenMats = new Set<THREE.Material>();
+        const seenTex = new Set<THREE.Texture>();
+        const scanValue = (v: unknown) => {
+          const t = v as THREE.Texture | null;
+          if (t && (t as unknown as { isTexture?: boolean }).isTexture && !seenTex.has(t)) {
+            seenTex.add(t);
+            try {
+              gl.initTexture(t);
+            } catch {
+              // best-effort: a failed pre-upload just falls back to first use
+            }
+          }
+        };
+        scene.traverse((obj) => {
+          const mat = (obj as THREE.Mesh).material as
+            | THREE.Material
+            | THREE.Material[]
+            | undefined;
+          if (!mat) return;
+          const mats = Array.isArray(mat) ? mat : [mat];
+          for (const m of mats) {
+            if (seenMats.has(m)) continue;
+            seenMats.add(m);
+            Object.values(m as unknown as Record<string, unknown>).forEach(scanValue);
+            const uniforms = (m as THREE.ShaderMaterial).uniforms;
+            if (uniforms) {
+              Object.values(uniforms).forEach((u) =>
+                scanValue((u as { value?: unknown } | null)?.value)
+              );
+            }
+          }
+        });
+
+        // (c) Pre-compile every program (compile traverses ALL materials in
+        // the scene regardless of frustum; layers only affect light
+        // gathering, so enable every layer to match both render passes) and
+        // wait until the driver reports the programs ready.
+        const prevMask = camera.layers.mask;
+        camera.layers.enableAll();
+        let readyPromise: Promise<unknown> | null = null;
+        try {
+          if (typeof gl.compileAsync === 'function') {
+            readyPromise = gl.compileAsync(scene, camera) as Promise<unknown>;
+          } else {
+            gl.compile(scene, camera);
+          }
+        } finally {
+          // compile()/compileAsync() run their scene traversal synchronously;
+          // restore the camera mask before awaiting driver readiness so the
+          // live pipeline keeps rendering with its own layer setup.
+          camera.layers.mask = prevMask;
+        }
+        if (readyPromise) {
+          await Promise.race([
+            readyPromise,
+            new Promise((res) => setTimeout(res, 7000))
+          ]);
+        }
+      } catch {
+        // Warmup is best-effort: fall through to post-warmup frame counting.
+      }
+      if (cancelled) return;
+      warmedRef.current = true;
+      onWarmed(loadKey);
+    };
+    void warmup();
+    return () => {
+      cancelled = true;
+    };
+  }, [gl, scene, camera, loadKey, onWarmed]);
+
+  // (d) Count frames only after warmup, at priority 2 — after
+  // PostProcessingEffects (priority 1) has actually rendered each frame.
   useFrame(() => {
-    if (keyRef.current !== loadKey) return;
+    if (!warmedRef.current || readySentRef.current) return;
     framesRef.current += 1;
-    // 4 complete frames: scene mounted + layout effects applied + shaders
-    // compiled + both render passes (world & cars) already presented.
-    if (framesRef.current === 4) onReady(loadKey);
-  });
+    if (framesRef.current >= 6) {
+      readySentRef.current = true;
+      onReady(loadKey);
+    }
+  }, 2);
+
   return null;
 };
 
@@ -184,21 +290,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const replaySpeedRef = useRef(1);
   const [canvasResetKey, setCanvasResetKey] = useState(0);
 
-  // --- Scene loading gate state (see SceneReadyProbe) ---
+  // --- Scene loading gate state (see SceneWarmupGate) ---
   // A new load starts whenever the circuit, lighting, weather or the canvas
   // itself changes: the overlay comes back and the rebuilt scene is only
-  // revealed once it has rendered complete frames — never in pieces.
+  // revealed once its textures are uploaded, its shader programs are
+  // compiled AND driver-ready, and complete frames have rendered after
+  // that warmup — never in pieces.
   const sceneLoadKey = `${track.id}|${lightingPreset}|${weather}|${canvasResetKey}`;
   const sceneLoadKeyRef = useRef(sceneLoadKey);
   sceneLoadKeyRef.current = sceneLoadKey;
   const [sceneReady, setSceneReady] = useState(false);
   const [sceneBuilt, setSceneBuilt] = useState(false);
+  const [sceneWarmed, setSceneWarmed] = useState(false);
   useEffect(() => {
     setSceneReady(false);
     setSceneBuilt(false);
+    setSceneWarmed(false);
   }, [sceneLoadKey]);
   const handleSceneReady = useCallback((key: string) => {
     if (key === sceneLoadKeyRef.current) setSceneReady(true);
+  }, []);
+  const handleSceneWarmed = useCallback((key: string) => {
+    if (key === sceneLoadKeyRef.current) setSceneWarmed(true);
   }, []);
   // Overlay stays mounted briefly after readiness so it can fade out instead
   // of vanishing in one frame.
@@ -2416,14 +2529,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             isMobile={isMobileDevice}
           />
 
-          <SceneReadyProbe loadKey={sceneLoadKey} onReady={handleSceneReady} />
+          <SceneWarmupGate
+            key={sceneLoadKey}
+            loadKey={sceneLoadKey}
+            onWarmed={handleSceneWarmed}
+            onReady={handleSceneReady}
+          />
         </Canvas>
         </CanvasErrorBoundary>
 
         {/* Scene loading gate overlay: covers the viewport while the circuit
-            builds and only fades once complete frames have rendered, so the
-            track is never seen appearing in layers/phases. Progress follows
-            real milestones: canvas created (55%) → first complete frames (100%). */}
+            builds and only fades once textures are GPU-uploaded, shader
+            programs are compiled and driver-ready, and complete frames have
+            rendered after that warmup, so the track is never seen appearing
+            in layers/phases. Progress follows real milestones: canvas
+            created (50%) → warmup done (82%) → post-warmup frames (100%). */}
         {showLoadOverlay && (
           <div
             className={`absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-slate-950 transition-opacity duration-300 ${
@@ -2440,15 +2560,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             <div className="w-48 sm:w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 rounded-full transition-all duration-500"
-                style={{ width: sceneReady ? '100%' : sceneBuilt ? '55%' : '20%' }}
+                style={{
+                  width: sceneReady
+                    ? '100%'
+                    : sceneWarmed
+                      ? '82%'
+                      : sceneBuilt
+                        ? '50%'
+                        : '20%'
+                }}
               />
             </div>
             <div className="text-slate-400 text-[11px] sm:text-xs font-mono">
               {sceneReady
                 ? '¡Circuito listo!'
-                : sceneBuilt
-                  ? 'Construyendo el circuito…'
-                  : 'Preparando la parrilla…'}
+                : sceneWarmed
+                  ? 'Últimos ajustes…'
+                  : sceneBuilt
+                    ? 'Construyendo el circuito…'
+                    : 'Preparando la parrilla…'}
             </div>
           </div>
         )}
