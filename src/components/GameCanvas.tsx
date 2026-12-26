@@ -1,5 +1,5 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
+import { Canvas, useFrame } from '@react-three/fiber';
 import { PerspectiveCamera } from '@react-three/drei';
 import {
   Point,
@@ -66,6 +66,34 @@ import { CarScreenProjector, RacingOverlayCanvas } from './ThreeGame/RacingOverl
 import { ProjectedCarScreenPoint } from './ThreeGame/renderLayers';
 
 import * as THREE from 'three';
+
+// ---------------------------------------------------------------------------
+// Scene loading gate (2026-12-26): the circuit used to appear "in layers"
+// because heavy scene parts (instanced meshes, PMREM environment, shadow
+// setup) landed across the first painted frames with no cover. This probe
+// counts real rendered frames inside the Canvas; the parent keeps an honest
+// loading overlay up until the scene for the current loadKey has rendered
+// several complete frames, then reveals everything at once (with a fade).
+// ---------------------------------------------------------------------------
+const SceneReadyProbe: React.FC<{
+  loadKey: string;
+  onReady: (key: string) => void;
+}> = ({ loadKey, onReady }) => {
+  const framesRef = useRef(0);
+  const keyRef = useRef(loadKey);
+  if (keyRef.current !== loadKey) {
+    keyRef.current = loadKey;
+    framesRef.current = 0;
+  }
+  useFrame(() => {
+    if (keyRef.current !== loadKey) return;
+    framesRef.current += 1;
+    // 4 complete frames: scene mounted + layout effects applied + shaders
+    // compiled + both render passes (world & cars) already presented.
+    if (framesRef.current === 4) onReady(loadKey);
+  });
+  return null;
+};
 
 interface GameCanvasProps {
   track: Track;
@@ -134,7 +162,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   // Adaptive 60 FPS Quality Governor refs & state (Mobile & Desktop)
   const qualityScaleRef = useRef<number>(1.0);
   const smoothFrameMsRef = useRef<number>(16.67);
-  const [adaptiveShadowSize, setAdaptiveShadowSize] = useState<number>(() =>
+  // Shadow map size is decided ONCE up-front from the device (never changed
+  // mid-race by the quality governor — that caused a visible quality jump).
+  const [adaptiveShadowSize] = useState<number>(() =>
     typeof window !== 'undefined' &&
     (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768)
       ? 1024
@@ -153,6 +183,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const isReplayPausedRef = useRef(false);
   const replaySpeedRef = useRef(1);
   const [canvasResetKey, setCanvasResetKey] = useState(0);
+
+  // --- Scene loading gate state (see SceneReadyProbe) ---
+  // A new load starts whenever the circuit, lighting, weather or the canvas
+  // itself changes: the overlay comes back and the rebuilt scene is only
+  // revealed once it has rendered complete frames — never in pieces.
+  const sceneLoadKey = `${track.id}|${lightingPreset}|${weather}|${canvasResetKey}`;
+  const sceneLoadKeyRef = useRef(sceneLoadKey);
+  sceneLoadKeyRef.current = sceneLoadKey;
+  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneBuilt, setSceneBuilt] = useState(false);
+  useEffect(() => {
+    setSceneReady(false);
+    setSceneBuilt(false);
+  }, [sceneLoadKey]);
+  const handleSceneReady = useCallback((key: string) => {
+    if (key === sceneLoadKeyRef.current) setSceneReady(true);
+  }, []);
+  // Overlay stays mounted briefly after readiness so it can fade out instead
+  // of vanishing in one frame.
+  const [showLoadOverlay, setShowLoadOverlay] = useState(true);
+  useEffect(() => {
+    if (!sceneReady) {
+      setShowLoadOverlay(true);
+      return;
+    }
+    const t = setTimeout(() => setShowLoadOverlay(false), 420);
+    return () => clearTimeout(t);
+  }, [sceneReady]);
 
   const svgTrackGroupRef = useRef<SVGGElement>(null);
   const raceSessionIdRef = useRef(0);
@@ -632,13 +690,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       smoothFrameMsRef.current = smoothFrameMsRef.current * 0.92 + dtMs * 0.08;
       if (smoothFrameMsRef.current > 21.0) {
         qualityScaleRef.current = Math.max(0.5, qualityScaleRef.current - 0.02);
-        if (
-          simulationTickRef.current % 45 === 0 &&
-          !isMobileDevice &&
-          adaptiveShadowSize > 1024
-        ) {
-          setAdaptiveShadowSize(1024);
-        }
+        // NOTE (2026-12-26): the governor used to also drop the shadow map
+        // 2048→1024 mid-race, which recreated the shadow map live and made the
+        // scene visibly "jump". Shadow size is now fixed up-front per device
+        // (see adaptiveShadowSize initial state); the governor only scales
+        // particle/rain density, which changes gradually and invisibly.
       } else if (smoothFrameMsRef.current < 17.5) {
         qualityScaleRef.current = Math.min(1.0, qualityScaleRef.current + 0.01);
       }
@@ -2223,6 +2279,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           dpr={[1, 2]}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
           onCreated={({ gl }) => {
+            setSceneBuilt(true);
             gl.domElement.addEventListener(
               'webglcontextlost',
               (e) => {
@@ -2358,8 +2415,43 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             focusSpeed={activeCarObj ? Math.hypot(activeCarObj.vx, activeCarObj.vy) : 0}
             isMobile={isMobileDevice}
           />
+
+          <SceneReadyProbe loadKey={sceneLoadKey} onReady={handleSceneReady} />
         </Canvas>
         </CanvasErrorBoundary>
+
+        {/* Scene loading gate overlay: covers the viewport while the circuit
+            builds and only fades once complete frames have rendered, so the
+            track is never seen appearing in layers/phases. Progress follows
+            real milestones: canvas created (55%) → first complete frames (100%). */}
+        {showLoadOverlay && (
+          <div
+            className={`absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-slate-950 transition-opacity duration-300 ${
+              sceneReady ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+            aria-live="polite"
+          >
+            <div className="text-[10px] sm:text-xs font-mono font-bold tracking-[0.3em] text-cyan-400 uppercase">
+              Draw Race
+            </div>
+            <div className="text-white font-extrabold text-base sm:text-xl text-center px-4">
+              {track.name}
+            </div>
+            <div className="w-48 sm:w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 rounded-full transition-all duration-500"
+                style={{ width: sceneReady ? '100%' : sceneBuilt ? '55%' : '20%' }}
+              />
+            </div>
+            <div className="text-slate-400 text-[11px] sm:text-xs font-mono">
+              {sceneReady
+                ? '¡Circuito listo!'
+                : sceneBuilt
+                  ? 'Construyendo el circuito…'
+                  : 'Preparando la parrilla…'}
+            </div>
+          </div>
+        )}
 
         {/* Dedicated High-DPI 2D Overlay Canvas Buffer: crisp car identity plates & off-screen directional indicators */}
         <RacingOverlayCanvas

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -332,8 +332,9 @@ export const SceneAtmosphere: React.FC<SceneAtmosphereProps> = ({
   const rimRef = useRef<THREE.DirectionalLight>(null);
   const smoothFocusRef = useRef(new THREE.Vector2(400, 250));
 
-  // Ensure all scene lights & directional shadow map cover BOTH World (Layer 0) and Cars (Layer 1)
-  useEffect(() => {
+  // Ensure all scene lights & directional shadow map cover BOTH World (Layer 0) and Cars (Layer 1).
+  // useLayoutEffect: layers must be enabled before the first painted frame.
+  useLayoutEffect(() => {
     hemiRef.current?.layers.enable(CARS_RENDER_LAYER);
     rimRef.current?.layers.enable(CARS_RENDER_LAYER);
     if (sunRef.current) {
@@ -370,7 +371,10 @@ export const SceneAtmosphere: React.FC<SceneAtmosphereProps> = ({
     };
   }, [skyMaterial]);
 
-  useEffect(() => {
+  // useLayoutEffect: environment map (PMREM), background & fog must be applied
+  // before the first painted frame — as useEffect the scene first appeared flat
+  // and then "jumped" when the environment lighting landed (layered load bug).
+  useLayoutEffect(() => {
     gl.outputColorSpace = THREE.SRGBColorSpace;
     gl.toneMapping = THREE.ACESFilmicToneMapping;
     gl.toneMappingExposure = preset === 'day' ? 1.04 : preset === 'sunset' ? 1.06 : 1.16;

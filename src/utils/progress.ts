@@ -1,28 +1,29 @@
 import type { CarType, Point } from '../types';
 
 // ---------------------------------------------------------------------------
-// Local progression for Draw Race (solo-first): stars per track, unlocks,
-// first-run tutorial flag and local ghost rivals. Everything lives in
+// Local progression for Draw Race (solo-first): stars per track (medals,
+// never locks), first-run tutorial flag and local ghost rivals. Everything lives in
 // localStorage — no server, no account, works fully offline / in Capacitor.
 // ---------------------------------------------------------------------------
 
 export const STARS_KEY = 'drawrace_f1_stars_v1';
 export const TUTORIAL_KEY = 'drawrace_f1_tutorial_seen_v1';
 export const GHOSTS_KEY = 'drawrace_f1_ghosts_v1';
+export const LAST_TRACK_KEY = 'drawrace_f1_last_track_v1';
 
 /**
- * Unlock order (by total stars earned across all tracks):
- * Óvalo and Forestal are open from the start (learning + first fun),
- * Jarama asks for a little practice, Monza rewards consistency and the two
- * hard street circuits are the endgame.
+ * Product decision (2026-12-26): ALL tracks are playable from the start.
+ * Star locks made a new player see only Óvalo/Forestal and feel the game
+ * had a single circuit. Stars are now pure mastery/medals per track —
+ * they never gate content. Kept at 0 so any legacy check stays open.
  */
 export const TRACK_UNLOCK_STARS: Record<string, number> = {
   oval: 0,
   forest: 0,
-  jarama: 3,
-  grandprix: 6,
-  monaco: 9,
-  madring: 9
+  jarama: 0,
+  grandprix: 0,
+  monaco: 0,
+  madring: 0
 };
 
 export function loadStars(): Record<string, number> {
@@ -51,7 +52,28 @@ export function starsRequired(trackId: string): number {
 }
 
 export function isTrackUnlocked(trackId: string, stars: Record<string, number>): boolean {
-  return totalStars(stars) >= starsRequired(trackId);
+  // All tracks are always unlocked (see TRACK_UNLOCK_STARS note above).
+  void trackId;
+  void stars;
+  return true;
+}
+
+// --- Last played track (so «¡JUGAR YA!» doesn't always land on Óvalo) ------
+
+export function loadLastTrackId(): string | null {
+  try {
+    return localStorage.getItem(LAST_TRACK_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastTrackId(trackId: string): void {
+  try {
+    localStorage.setItem(LAST_TRACK_KEY, trackId);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**

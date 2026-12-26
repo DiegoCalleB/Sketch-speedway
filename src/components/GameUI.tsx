@@ -19,8 +19,7 @@ import {
   loadStars,
   saveStars,
   totalStars,
-  starsRequired,
-  isTrackUnlocked,
+  saveLastTrackId,
   computeStars,
   starIcons,
   loadGhosts,
@@ -129,6 +128,14 @@ export const GameUI: React.FC<GameUIProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Remember the track actually being played, so the next visit (and
+  // «¡JUGAR YA!») resumes there instead of always landing on Óvalo.
+  React.useEffect(() => {
+    if (phase === 'drawing') {
+      saveLastTrackId(selectedTrack.id);
+    }
+  }, [phase, selectedTrack.id]);
   const [publishedEntry, setPublishedEntry] = useState<LeaderboardEntry | null>(null);
   const [copiedChallenge, setCopiedChallenge] = useState(false);
   const [activeOnlineRoom, setActiveOnlineRoom] = useState<OnlineRoomState | null>(null);
@@ -144,7 +151,7 @@ export const GameUI: React.FC<GameUIProps> = ({
   });
   const [newRecordPlayerId, setNewRecordPlayerId] = useState<string | null>(null);
 
-  // Local progression: stars per track (unlocks) + local ghost rivals
+  // Local progression: stars per track (medals, never locks) + local ghost rivals
   const [trackStars, setTrackStars] = useState<Record<string, number>>(() => loadStars());
   const [lastRaceStars, setLastRaceStars] = useState<number | null>(null);
   const [localGhosts, setLocalGhosts] = useState<Record<string, LocalGhost>>(() => loadGhosts());
@@ -579,16 +586,18 @@ export const GameUI: React.FC<GameUIProps> = ({
     audio.playBeep(520, 0.05, 'sine');
   };
 
-  // Instant play: Óvalo + 1 lap + Vs IA, straight into drawing (<10 s to play).
+  // Instant play: the SELECTED track (Óvalo only on the very first run,
+  // the last one played after that) + 1 lap + Vs IA, straight into
+  // drawing (<10 s to play). Never force Óvalo again — that was the
+  // "always the same circuit" bug Diego reported.
   const handleQuickPlay = () => {
     activeLinkChallengeRef.current = null;
     activeDailyKeyRef.current = null;
     setDailyDoneToday(false);
-    const oval = tracks.find((t) => t.id === 'oval') || tracks[0];
-    onSelectTrack(oval);
+    onSelectTrack(selectedTrack);
     onSetGameMode('ai');
     setTotalLaps(1);
-    useGameStore.setState({ selectedTrack: oval, gameMode: 'ai', totalLaps: 1 });
+    useGameStore.setState({ selectedTrack, gameMode: 'ai', totalLaps: 1 });
     setActiveChallengeEntry(null);
     setActiveOnlineRoom(null);
     onSetupPlayers([
@@ -993,8 +1002,8 @@ export const GameUI: React.FC<GameUIProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {tracks.map((tk) => {
-                  const locked = !isTrackUnlocked(tk.id, trackStars);
-                  const isSelected = tk.id === selectedTrack.id && !locked;
+                  // All tracks playable from the start — stars are medals, not locks.
+                  const isSelected = tk.id === selectedTrack.id;
                   const diffText =
                     tk.difficulty === 'Fácil'
                       ? 'text-emerald-400'
@@ -1014,18 +1023,14 @@ export const GameUI: React.FC<GameUIProps> = ({
                   return (
                     <button
                       key={tk.id}
-                      disabled={locked}
                       onClick={() => {
-                        if (locked) return;
                         onSelectTrack(tk);
                         audio.playBeep(330, 0.08, 'sine');
                       }}
                       className={`flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-xl border transition-all duration-150 min-h-[54px] ${
-                        locked
-                          ? 'bg-slate-950/40 border-slate-800/60 opacity-60 cursor-not-allowed'
-                          : isSelected
-                            ? 'bg-slate-800/95 border-amber-400 shadow-sm cursor-pointer'
-                            : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40 cursor-pointer'
+                        isSelected
+                          ? 'bg-slate-800/95 border-amber-400 shadow-sm cursor-pointer'
+                          : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40 cursor-pointer'
                       }`}
                     >
                       {/* Mini SVG Track Silhouette Preview */}
@@ -1078,15 +1083,9 @@ export const GameUI: React.FC<GameUIProps> = ({
                               · {(trackRecords[tk.id] / 1000).toFixed(2)}s
                             </span>
                           )}
-                          {locked ? (
-                            <span className="text-[10px] font-mono font-bold text-slate-400">
-                              · 🔒 {starsRequired(tk.id)}★
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-mono font-bold text-amber-300">
-                              · {starIcons(trackStars[tk.id] || 0)}
-                            </span>
-                          )}
+                          <span className="text-[10px] font-mono font-bold text-amber-300">
+                            · {starIcons(trackStars[tk.id] || 0)}
+                          </span>
                         </div>
                         <p className="text-slate-400 text-[10px] truncate mt-0.5">
                           {tk.description}
@@ -2030,6 +2029,17 @@ export const GameUI: React.FC<GameUIProps> = ({
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>OTRA VEZ</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  audio.playBeep(392, 0.1, 'sine');
+                  useGameStore.getState().goToMenu();
+                }}
+                className="min-h-[44px] flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-cyan-300 border border-cyan-500/40 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer transition-all whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>CAMBIAR CIRCUITO</span>
               </button>
 
               <button

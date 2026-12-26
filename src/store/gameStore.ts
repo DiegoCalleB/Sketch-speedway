@@ -105,9 +105,22 @@ interface GameState {
   goToMenu: () => void;
 }
 
+/** First ever run lands on Óvalo (tutorial); after that, resume the last
+ *  track actually played so the game doesn't always open on the same one. */
+function initialTrack(): Track {
+  try {
+    const lastId = localStorage.getItem('drawrace_f1_last_track_v1');
+    const last = lastId ? TRACKS.find((t) => t.id === lastId) : undefined;
+    if (last) return last;
+  } catch {
+    // storage unavailable — fall through to Óvalo
+  }
+  return TRACKS.find((t) => t.id === 'oval') || TRACKS[0];
+}
+
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
-  selectedTrack: TRACKS.find((t) => t.id === 'oval') || TRACKS[0],
+  selectedTrack: initialTrack(),
   gameMode: 'ai',
   totalLaps: 3,
   lightingPreset: 'day',

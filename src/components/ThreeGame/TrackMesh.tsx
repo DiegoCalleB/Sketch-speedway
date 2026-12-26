@@ -1,4 +1,4 @@
-import React, { useMemo, useEffect, useRef } from 'react';
+import React, { useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Track, WeatherCondition } from '../../types';
@@ -1075,8 +1075,11 @@ export const TrackMesh: React.FC<TrackMeshProps> = ({
     };
   }, [track, maxAnisotropy, lightingPreset, weather]);
 
-  // Populate 3D FIA Tire Wall InstancedMesh & Solar LED Apex Cat-Eye Studs
-  useEffect(() => {
+  // Populate 3D FIA Tire Wall InstancedMesh & Solar LED Apex Cat-Eye Studs.
+  // useLayoutEffect (not useEffect): instance matrices must be in place BEFORE the
+  // first frame is painted — with useEffect they popped in visibly a frame later
+  // (the "circuit appears in layers" bug reported 2026-12-26).
+  useLayoutEffect(() => {
     const mesh = tireWallInstancedRef.current;
     if (mesh && tireStackTransforms.length > 0) {
       const dummy = new THREE.Object3D();
