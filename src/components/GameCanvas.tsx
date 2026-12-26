@@ -1,5 +1,5 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { PerspectiveCamera } from '@react-three/drei';
 import {
   Point,
@@ -29,6 +29,7 @@ import {
 } from '../utils/tracks';
 import { stepVehiclePhysics, resolveCarCollisions } from '../utils/vehiclePhysics';
 import { useGameStore } from '../store/gameStore';
+import { tutorialSeen, markTutorialSeen } from '../utils/progress';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -65,6 +66,140 @@ import { CarScreenProjector, RacingOverlayCanvas } from './ThreeGame/RacingOverl
 import { ProjectedCarScreenPoint } from './ThreeGame/renderLayers';
 
 import * as THREE from 'three';
+
+// ---------------------------------------------------------------------------
+// Scene loading gate — ROUND 2 (2026-12-26). Round 1 (layout-effect
+// instancing + a probe counting 4 frames) was NOT enough on a real Galaxy
+// S23: the circuit still appeared "in phases". Root cause found in three.js
+// itself: on Android Chrome (ANGLE + KHR_parallel_shader_compile) GLSL
+// programs link in the background in the GPU process, so the first frames
+// are "rendered" while whole material groups are still missing on screen —
+// each group pops in when its program finishes linking. The round-1 probe
+// also counted frames at priority 0, i.e. BEFORE PostProcessingEffects
+// (priority 1) actually rendered them, and nothing pre-uploaded the many
+// procedural CanvasTextures, which first-bind (upload) on first visible use.
+//
+// This gate therefore only opens when ALL of the following are true for the
+// current loadKey:
+//   (a) the scene is fully mounted (this component remounts per loadKey and
+//       its effect runs after every sibling layout effect: instancing,
+//       PMREM environment, light layers),
+//   (b) every texture in the scene has been uploaded to the GPU
+//       (gl.initTexture over every material property + shader uniforms),
+//   (c) every shader program in the scene — both render layers, culled or
+//       not — has been pre-compiled AND the driver reports it ready
+//       (gl.compileAsync, which polls KHR_parallel_shader_compile
+//       completion; sync gl.compile fallback), and
+//   (d) 6 further frames have been rendered by the real pipeline AFTER
+//       warmup (counted at priority 2, after the priority-1 render pass),
+//       which also warms the shadow maps and any per-pass program variants.
+// A 7 s timeout keeps the gate honest but never traps the player.
+// ---------------------------------------------------------------------------
+const SceneWarmupGate: React.FC<{
+  loadKey: string;
+  onWarmed: (key: string) => void;
+  onReady: (key: string) => void;
+}> = ({ loadKey, onWarmed, onReady }) => {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  const warmedRef = useRef(false);
+  const framesRef = useRef(0);
+  const readySentRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    warmedRef.current = false;
+    framesRef.current = 0;
+    readySentRef.current = false;
+
+    const warmup = async () => {
+      try {
+        // (b) Upload every texture in the scene to the GPU up-front.
+        const seenMats = new Set<THREE.Material>();
+        const seenTex = new Set<THREE.Texture>();
+        const scanValue = (v: unknown) => {
+          const t = v as THREE.Texture | null;
+          if (t && (t as unknown as { isTexture?: boolean }).isTexture && !seenTex.has(t)) {
+            seenTex.add(t);
+            try {
+              gl.initTexture(t);
+            } catch {
+              // best-effort: a failed pre-upload just falls back to first use
+            }
+          }
+        };
+        scene.traverse((obj) => {
+          const mat = (obj as THREE.Mesh).material as
+            | THREE.Material
+            | THREE.Material[]
+            | undefined;
+          if (!mat) return;
+          const mats = Array.isArray(mat) ? mat : [mat];
+          for (const m of mats) {
+            if (seenMats.has(m)) continue;
+            seenMats.add(m);
+            Object.values(m as unknown as Record<string, unknown>).forEach(scanValue);
+            const uniforms = (m as THREE.ShaderMaterial).uniforms;
+            if (uniforms) {
+              Object.values(uniforms).forEach((u) =>
+                scanValue((u as { value?: unknown } | null)?.value)
+              );
+            }
+          }
+        });
+
+        // (c) Pre-compile every program (compile traverses ALL materials in
+        // the scene regardless of frustum; layers only affect light
+        // gathering, so enable every layer to match both render passes) and
+        // wait until the driver reports the programs ready.
+        const prevMask = camera.layers.mask;
+        camera.layers.enableAll();
+        let readyPromise: Promise<unknown> | null = null;
+        try {
+          if (typeof gl.compileAsync === 'function') {
+            readyPromise = gl.compileAsync(scene, camera) as Promise<unknown>;
+          } else {
+            gl.compile(scene, camera);
+          }
+        } finally {
+          // compile()/compileAsync() run their scene traversal synchronously;
+          // restore the camera mask before awaiting driver readiness so the
+          // live pipeline keeps rendering with its own layer setup.
+          camera.layers.mask = prevMask;
+        }
+        if (readyPromise) {
+          await Promise.race([
+            readyPromise,
+            new Promise((res) => setTimeout(res, 7000))
+          ]);
+        }
+      } catch {
+        // Warmup is best-effort: fall through to post-warmup frame counting.
+      }
+      if (cancelled) return;
+      warmedRef.current = true;
+      onWarmed(loadKey);
+    };
+    void warmup();
+    return () => {
+      cancelled = true;
+    };
+  }, [gl, scene, camera, loadKey, onWarmed]);
+
+  // (d) Count frames only after warmup, at priority 2 — after
+  // PostProcessingEffects (priority 1) has actually rendered each frame.
+  useFrame(() => {
+    if (!warmedRef.current || readySentRef.current) return;
+    framesRef.current += 1;
+    if (framesRef.current >= 6) {
+      readySentRef.current = true;
+      onReady(loadKey);
+    }
+  }, 2);
+
+  return null;
+};
 
 interface GameCanvasProps {
   track: Track;
@@ -133,7 +268,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   // Adaptive 60 FPS Quality Governor refs & state (Mobile & Desktop)
   const qualityScaleRef = useRef<number>(1.0);
   const smoothFrameMsRef = useRef<number>(16.67);
-  const [adaptiveShadowSize, setAdaptiveShadowSize] = useState<number>(() =>
+  // Shadow map size is decided ONCE up-front from the device (never changed
+  // mid-race by the quality governor — that caused a visible quality jump).
+  const [adaptiveShadowSize] = useState<number>(() =>
     typeof window !== 'undefined' &&
     (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768)
       ? 1024
@@ -143,10 +280,50 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   // 3D TV Broadcast Replay states
   const isReplaying = useGameStore((s) => s.isReplaying);
   const [isReplayPaused, setIsReplayPaused] = useState(false);
+  const [isRacePaused, setIsRacePaused] = useState(false);
+  const isRacePausedRef = useRef(false);
+  const pauseStartedAtRef = useRef(0);
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => !tutorialSeen());
+  const segmentSnapshotsRef = useRef<{ sector: number; length: number }[]>([]);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
   const isReplayPausedRef = useRef(false);
   const replaySpeedRef = useRef(1);
   const [canvasResetKey, setCanvasResetKey] = useState(0);
+
+  // --- Scene loading gate state (see SceneWarmupGate) ---
+  // A new load starts whenever the circuit, lighting, weather or the canvas
+  // itself changes: the overlay comes back and the rebuilt scene is only
+  // revealed once its textures are uploaded, its shader programs are
+  // compiled AND driver-ready, and complete frames have rendered after
+  // that warmup — never in pieces.
+  const sceneLoadKey = `${track.id}|${lightingPreset}|${weather}|${canvasResetKey}`;
+  const sceneLoadKeyRef = useRef(sceneLoadKey);
+  sceneLoadKeyRef.current = sceneLoadKey;
+  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneBuilt, setSceneBuilt] = useState(false);
+  const [sceneWarmed, setSceneWarmed] = useState(false);
+  useEffect(() => {
+    setSceneReady(false);
+    setSceneBuilt(false);
+    setSceneWarmed(false);
+  }, [sceneLoadKey]);
+  const handleSceneReady = useCallback((key: string) => {
+    if (key === sceneLoadKeyRef.current) setSceneReady(true);
+  }, []);
+  const handleSceneWarmed = useCallback((key: string) => {
+    if (key === sceneLoadKeyRef.current) setSceneWarmed(true);
+  }, []);
+  // Overlay stays mounted briefly after readiness so it can fade out instead
+  // of vanishing in one frame.
+  const [showLoadOverlay, setShowLoadOverlay] = useState(true);
+  useEffect(() => {
+    if (!sceneReady) {
+      setShowLoadOverlay(true);
+      return;
+    }
+    const t = setTimeout(() => setShowLoadOverlay(false), 420);
+    return () => clearTimeout(t);
+  }, [sceneReady]);
 
   const svgTrackGroupRef = useRef<SVGGElement>(null);
   const raceSessionIdRef = useRef(0);
@@ -367,6 +544,55 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
   }, [phase, track, players]);
 
+  const toggleRacePause = () => {
+    if (phase !== 'racing' || useGameStore.getState().isReplaying) return;
+    if (!isRacePausedRef.current) {
+      isRacePausedRef.current = true;
+      pauseStartedAtRef.current = performance.now();
+      setIsRacePaused(true);
+      audio.stopAll();
+      haptics.lightTap();
+    } else {
+      // Shift every race clock by the paused duration so times stay honest.
+      const pausedMs = performance.now() - pauseStartedAtRef.current;
+      raceStartTimeRef.current += pausedMs;
+      carsStateRef.current.forEach((c) => {
+        c.lapStartTime += pausedMs;
+      });
+      isRacePausedRef.current = false;
+      setIsRacePaused(false);
+      players.forEach((p) => audio.startEngine(p.id));
+      haptics.lightTap();
+    }
+  };
+
+  // Undo the last completed track segment of the stroke being drawn
+  // (segments are fixed as each checkpoint gate is crossed).
+  const handleUndoSegment = () => {
+    const current = drawnPointsRef.current;
+    if (current.length <= 1) return;
+    const stack = segmentSnapshotsRef.current;
+    let keepLength = 1;
+    let newSector = 0;
+    if (stack.length >= 2) {
+      const prev = stack[stack.length - 2];
+      keepLength = prev.length;
+      newSector = prev.sector;
+      segmentSnapshotsRef.current = stack.slice(0, -1);
+    } else {
+      segmentSnapshotsRef.current = [];
+    }
+    const truncated = current.slice(0, Math.max(1, keepLength));
+    drawnPointsRef.current = truncated;
+    setDrawnPoints([...truncated]);
+    drawingSectorProgressRef.current = newSector;
+    setDrawingSectorProgress(newSector);
+    setHasDrawnPoints(truncated.length > 1);
+    setActiveSpeed(null);
+    haptics.lightTap();
+    audio.playBeep(300, 0.06, 'sine');
+  };
+
   const startRaceCountdown = async () => {
     const sessionId = ++raceSessionIdRef.current;
     isRacingRef.current = false;
@@ -563,6 +789,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
   const runSimulationLoop = () => {
     if (!isRacingRef.current) return;
+    if (isRacePausedRef.current && useGameStore.getState().phase !== 'racing') {
+      isRacePausedRef.current = false;
+      setIsRacePaused(false);
+    }
 
     const now = performance.now();
     const dtMs = now - lastFrameTimeRef.current;
@@ -573,13 +803,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       smoothFrameMsRef.current = smoothFrameMsRef.current * 0.92 + dtMs * 0.08;
       if (smoothFrameMsRef.current > 21.0) {
         qualityScaleRef.current = Math.max(0.5, qualityScaleRef.current - 0.02);
-        if (
-          simulationTickRef.current % 45 === 0 &&
-          !isMobileDevice &&
-          adaptiveShadowSize > 1024
-        ) {
-          setAdaptiveShadowSize(1024);
-        }
+        // NOTE (2026-12-26): the governor used to also drop the shadow map
+        // 2048→1024 mid-race, which recreated the shadow map live and made the
+        // scene visibly "jump". Shadow size is now fixed up-front per device
+        // (see adaptiveShadowSize initial state); the governor only scales
+        // particle/rain density, which changes gradually and invisibly.
       } else if (smoothFrameMsRef.current < 17.5) {
         qualityScaleRef.current = Math.min(1.0, qualityScaleRef.current + 0.01);
       }
@@ -587,6 +815,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     // Allow freezing 3D replay at any frame while still rotating/switching cameras!
     if (useGameStore.getState().isReplaying && isReplayPausedRef.current) {
+      animationFrameRef.current = requestAnimationFrame(runSimulationLoop);
+      return;
+    }
+
+    // User pause: freeze physics and keep the frame clock honest.
+    if (isRacePausedRef.current && !useGameStore.getState().isReplaying) {
+      lastFrameTimeRef.current = now;
       animationFrameRef.current = requestAnimationFrame(runSimulationLoop);
       return;
     }
@@ -696,7 +931,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           performanceScore: pTel ? Math.round((pTel.apexScore + pTel.smoothnessScore) / 2) : 82,
           lapTimes: recordedLaps,
           bestLap: bestLapMs,
-          totalLaps: activeTotalLaps
+          totalLaps: activeTotalLaps,
+          chassisHealth: Math.round(c.chassisHealth ?? 100)
         };
       });
 
@@ -1174,6 +1410,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // ignore pointer capture error
     }
 
+    if (showTutorial) {
+      setShowTutorial(false);
+      markTutorialSeen();
+    }
+    segmentSnapshotsRef.current = [];
+
     setShowGuide(false);
     setDrawingError(null);
     setIsDrawing(true);
@@ -1305,6 +1547,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         currentSector++;
         drawingSectorProgressRef.current = currentSector;
         setDrawingSectorProgress(currentSector);
+        segmentSnapshotsRef.current = [
+          ...segmentSnapshotsRef.current.filter((snap) => snap.sector < currentSector),
+          { sector: currentSector, length: activePath.length }
+        ];
         haptics.sectorPass();
       } else {
         break;
@@ -2003,6 +2249,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               </button>
             )}
 
+            {/* User pause during Racing */}
+            {phase === 'racing' && !countdownValue && (
+              <button
+                type="button"
+                onClick={toggleRacePause}
+                className="bg-slate-950/90 hover:bg-slate-900 active:scale-95 border border-rose-500/50 hover:border-rose-400 text-rose-300 text-[10px] sm:text-xs font-mono font-extrabold px-2 py-1.5 sm:px-2.5 min-h-[34px] rounded-lg flex items-center gap-1 cursor-pointer shadow-lg transition-all"
+                title="Pausar la carrera"
+              >
+                {isRacePaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{isRacePaused ? 'SEGUIR' : 'PAUSA'}</span>
+              </button>
+            )}
+
             {/* Desktop Live Lap Counter Pill during Racing (compact mobile shows it cleanly in the right leaderboard + bottom dock) */}
             {phase === 'racing' && (
               <div className="hidden sm:flex bg-slate-950/95 border border-amber-500/50 text-white text-xs font-mono px-2.5 py-1.5 min-h-[34px] rounded-lg items-center gap-1.5 shadow-lg">
@@ -2024,6 +2283,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   S{drawingSectorProgress}/{track.checkpoints.length}
                 </span>
               </div>
+            )}
+
+            {/* Undo last drawn segment (fixed at each checkpoint) */}
+            {phase === 'drawing' && !isDrawingBlockedByReady && drawingSectorProgress > 0 && (
+              <button
+                type="button"
+                onClick={handleUndoSegment}
+                className="bg-slate-950/90 hover:bg-slate-900 active:scale-95 border border-cyan-500/50 hover:border-cyan-400 text-cyan-300 text-[10px] sm:text-xs font-mono font-extrabold px-2 py-1.5 sm:px-2.5 min-h-[34px] rounded-lg flex items-center gap-1 cursor-pointer shadow-lg transition-all"
+                title="Borrar el último tramo dibujado (desde el último checkpoint)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>DESHACER TRAMO</span>
+              </button>
             )}
           </div>
 
@@ -2120,6 +2392,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           dpr={[1, 2]}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
           onCreated={({ gl }) => {
+            setSceneBuilt(true);
             gl.domElement.addEventListener(
               'webglcontextlost',
               (e) => {
@@ -2255,8 +2528,60 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             focusSpeed={activeCarObj ? Math.hypot(activeCarObj.vx, activeCarObj.vy) : 0}
             isMobile={isMobileDevice}
           />
+
+          <SceneWarmupGate
+            key={sceneLoadKey}
+            loadKey={sceneLoadKey}
+            onWarmed={handleSceneWarmed}
+            onReady={handleSceneReady}
+          />
         </Canvas>
         </CanvasErrorBoundary>
+
+        {/* Scene loading gate overlay: covers the viewport while the circuit
+            builds and only fades once textures are GPU-uploaded, shader
+            programs are compiled and driver-ready, and complete frames have
+            rendered after that warmup, so the track is never seen appearing
+            in layers/phases. Progress follows real milestones: canvas
+            created (50%) → warmup done (82%) → post-warmup frames (100%). */}
+        {showLoadOverlay && (
+          <div
+            className={`absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-slate-950 transition-opacity duration-300 ${
+              sceneReady ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+            aria-live="polite"
+          >
+            <div className="text-[10px] sm:text-xs font-mono font-bold tracking-[0.3em] text-cyan-400 uppercase">
+              Draw Race
+            </div>
+            <div className="text-white font-extrabold text-base sm:text-xl text-center px-4">
+              {track.name}
+            </div>
+            <div className="w-48 sm:w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 rounded-full transition-all duration-500"
+                style={{
+                  width: sceneReady
+                    ? '100%'
+                    : sceneWarmed
+                      ? '82%'
+                      : sceneBuilt
+                        ? '50%'
+                        : '20%'
+                }}
+              />
+            </div>
+            <div className="text-slate-400 text-[11px] sm:text-xs font-mono">
+              {sceneReady
+                ? '¡Circuito listo!'
+                : sceneWarmed
+                  ? 'Últimos ajustes…'
+                  : sceneBuilt
+                    ? 'Construyendo el circuito…'
+                    : 'Preparando la parrilla…'}
+            </div>
+          </div>
+        )}
 
         {/* Dedicated High-DPI 2D Overlay Canvas Buffer: crisp car identity plates & off-screen directional indicators */}
         <RacingOverlayCanvas
@@ -2400,6 +2725,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
             <div className="bg-slate-950/95 border border-amber-400/60 text-amber-300 font-mono font-extrabold text-[11px] sm:text-sm px-3.5 py-1.5 rounded-xl shadow-2xl whitespace-nowrap">
               {lapBannerText}
+            </div>
+          </div>
+        )}
+
+        {/* Pause overlay */}
+        {phase === 'racing' && isRacePaused && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px]">
+            <div className="flex flex-col items-center gap-3 bg-slate-900 border border-slate-700 rounded-2xl px-6 py-5 shadow-2xl">
+              <span className="text-white font-black text-lg tracking-wide">⏸ PAUSA</span>
+              <button
+                type="button"
+                onClick={toggleRacePause}
+                className="min-h-[48px] px-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-slate-950" /> Seguir corriendo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  isRacePausedRef.current = false;
+                  setIsRacePaused(false);
+                  useGameStore.getState().restartToDrawing();
+                }}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-xs flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" /> Reiniciar y volver a dibujar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* First-run one-line tutorial */}
+        {phase === 'drawing' && showTutorial && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
+            <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl whitespace-nowrap">
+              ✏️ Dibuja tu camino y suelta para correr
             </div>
           </div>
         )}

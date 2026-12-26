@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Track, Player, RaceCarState, WeatherCondition } from '../../types';
@@ -1078,8 +1078,9 @@ export const Environment3D: React.FC<Environment3DProps> = ({
     };
   }, [track, maxAnisotropy, lightingPreset]);
 
-  // Populate single-draw-call 3D InstancedMesh grass tufts across countryside & infield
-  useEffect(() => {
+  // Populate single-draw-call 3D InstancedMesh grass tufts across countryside & infield.
+  // useLayoutEffect: instances must exist before first paint, not pop in after it.
+  useLayoutEffect(() => {
     const mesh = grassTuftsRef.current;
     if (!mesh || grassTuftInstances.length === 0) return;
 

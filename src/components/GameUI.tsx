@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
-import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi } from 'lucide-react';
+import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar } from 'lucide-react';
 import { audio } from '../utils/audio';
 import { TelemetryLab } from './TelemetryLab';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
@@ -15,6 +15,30 @@ import {
   submitLeaderboardRecord
 } from '../utils/onlineMultiplayer';
 import { computeTelemetryEvaluation, getPerfectLapGuide } from '../utils/tracks';
+import {
+  loadStars,
+  saveStars,
+  totalStars,
+  saveLastTrackId,
+  computeStars,
+  starIcons,
+  loadGhosts,
+  saveGhost,
+  type LocalGhost
+} from '../utils/progress';
+import {
+  buildChallengeUrl,
+  parseChallengeFromHash,
+  buildShareText,
+  generateResultCardPng,
+  formatTimeEs,
+  getDailyChallenge,
+  loadDailyStreak,
+  recordDailyPlay,
+  dateKeyOf,
+  type ChallengePayload,
+  type DailyStreak
+} from '../utils/viral';
 
 interface GameUIProps {
   phase: GamePhase;
@@ -78,6 +102,40 @@ export const GameUI: React.FC<GameUIProps> = ({
     }
   });
   const [activeChallengeEntry, setActiveChallengeEntry] = useState<LeaderboardEntry | null>(null);
+
+  // Viral loop: incoming link challenge, its outcome, "so close" hook, daily challenge
+  const [incomingChallenge, setIncomingChallenge] = useState<ChallengePayload | null>(null);
+  const activeLinkChallengeRef = React.useRef<ChallengePayload | null>(null);
+  const [linkOutcome, setLinkOutcome] = useState<{
+    beaten: boolean;
+    myTimeMs: number;
+    challenge: ChallengePayload;
+  } | null>(null);
+  const [almostMessage, setAlmostMessage] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const activeDailyKeyRef = React.useRef<string | null>(null);
+  const [dailyStreak, setDailyStreak] = useState<DailyStreak>(() => loadDailyStreak());
+  const [dailyDoneToday, setDailyDoneToday] = useState(false);
+  const dailyChallenge = getDailyChallenge();
+
+  // A shared link (#r=...) lands straight on its track in challenge mode.
+  React.useEffect(() => {
+    const parsed = parseChallengeFromHash(window.location.hash);
+    if (parsed) {
+      setIncomingChallenge(parsed);
+      const target = tracks.find((t) => t.id === parsed.trackId);
+      if (target) onSelectTrack(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Remember the track actually being played, so the next visit (and
+  // «¡JUGAR YA!») resumes there instead of always landing on Óvalo.
+  React.useEffect(() => {
+    if (phase === 'drawing') {
+      saveLastTrackId(selectedTrack.id);
+    }
+  }, [phase, selectedTrack.id]);
   const [publishedEntry, setPublishedEntry] = useState<LeaderboardEntry | null>(null);
   const [copiedChallenge, setCopiedChallenge] = useState(false);
   const [activeOnlineRoom, setActiveOnlineRoom] = useState<OnlineRoomState | null>(null);
@@ -92,6 +150,11 @@ export const GameUI: React.FC<GameUIProps> = ({
     }
   });
   const [newRecordPlayerId, setNewRecordPlayerId] = useState<string | null>(null);
+
+  // Local progression: stars per track (medals, never locks) + local ghost rivals
+  const [trackStars, setTrackStars] = useState<Record<string, number>>(() => loadStars());
+  const [lastRaceStars, setLastRaceStars] = useState<number | null>(null);
+  const [localGhosts, setLocalGhosts] = useState<Record<string, LocalGhost>>(() => loadGhosts());
 
   // Local state for player registration form (each slot has a guaranteed unique high-contrast livery color!)
   const [playersForm, setPlayersForm] = useState<{
@@ -170,11 +233,102 @@ export const GameUI: React.FC<GameUIProps> = ({
           }).then((saved) => {
             if (saved) setPublishedEntry(saved);
           });
+
+          // Stars for this track (calibrated vs the game's perfect-lap guide,
+          // with a crash penalty from the chassis health at the finish).
+          const guide = getPerfectLapGuide(
+            selectedTrack,
+            carStats[humanPlayer.carType]?.grip || 0.08,
+            0
+          );
+          const optimalMs = guide.optimalLapTimeSeconds
+            ? guide.optimalLapTimeSeconds * 1000
+            : null;
+          const earned = computeStars(bestHumanLap, optimalMs, bestHuman.chassisHealth);
+          setLastRaceStars(earned);
+          setTrackStars((prev) => {
+            if (earned > (prev[selectedTrack.id] || 0)) {
+              const next = { ...prev, [selectedTrack.id]: earned };
+              saveStars(next);
+              return next;
+            }
+            return prev;
+          });
+
+          // Local ghost: keep the traced path of your best lap per track.
+          const existingGhost = loadGhosts()[selectedTrack.id];
+          if (
+            humanPlayer.drawnPath &&
+            humanPlayer.drawnPath.length > 5 &&
+            (!existingGhost || bestHumanLap < existingGhost.lapTimeMs)
+          ) {
+            saveGhost(selectedTrack.id, {
+              path: humanPlayer.drawnPath,
+              lapTimeMs: Math.round(bestHumanLap),
+              carType: humanPlayer.carType,
+              color: humanPlayer.color
+            });
+            setLocalGhosts(loadGhosts());
+          }
+
+          // --- Viral hooks -------------------------------------------------
+          // "So close" message: next star, standing record or link challenge
+          // missed by <5% or <1s — shown right above OTRA VEZ.
+          const almostCandidates: string[] = [];
+          if (optimalMs) {
+            const nextTarget =
+              earned === 2 ? optimalMs * 1.28 : earned === 1 ? optimalMs * 1.6 : null;
+            if (nextTarget && bestHumanLap > nextTarget) {
+              const gap = bestHumanLap - nextTarget;
+              if (gap < 1000 || gap < nextTarget * 0.05) {
+                almostCandidates.push(
+                  `¡Por ${formatTimeEs(gap).replace(' s', '')} s no fueron ${earned + 1} estrellas! Una vuelta más limpia y son tuyas.`
+                );
+              }
+            }
+          }
+          if (prevBest && bestHumanLap > prevBest) {
+            const gap = bestHumanLap - prevBest;
+            if (gap < 1000 || gap < prevBest * 0.05) {
+              almostCandidates.push(
+                `¡Por ${formatTimeEs(gap).replace(' s', '')} s no batiste tu récord de este circuito!`
+              );
+            }
+          }
+          const linkChallenge = activeLinkChallengeRef.current;
+          if (linkChallenge && linkChallenge.trackId === selectedTrack.id) {
+            const beaten = bestHumanLap < linkChallenge.timeMs;
+            setLinkOutcome({
+              beaten,
+              myTimeMs: Math.round(bestHumanLap),
+              challenge: linkChallenge
+            });
+            if (!beaten) {
+              const gap = bestHumanLap - linkChallenge.timeMs;
+              if (gap < 1000 || gap < linkChallenge.timeMs * 0.05) {
+                almostCandidates.unshift(
+                  `¡Por ${formatTimeEs(gap).replace(' s', '')} s no superaste el reto! La revancha está a un toque.`
+                );
+              }
+            }
+          }
+          setAlmostMessage(almostCandidates[0] || null);
+
+          // Daily challenge: finishing today's seeded race feeds the streak.
+          if (activeDailyKeyRef.current && activeDailyKeyRef.current === dateKeyOf(new Date())) {
+            const updatedStreak = recordDailyPlay(activeDailyKeyRef.current);
+            setDailyStreak(updatedStreak);
+            setDailyDoneToday(true);
+          }
         }
       }
     } else if (phase !== 'results') {
       setNewRecordPlayerId(null);
       setPublishedEntry(null);
+      setLastRaceStars(null);
+      setLinkOutcome(null);
+      setAlmostMessage(null);
+      setShareFeedback(null);
     }
   }, [phase, raceResults, selectedTrack.id]);
 
@@ -315,7 +469,7 @@ export const GameUI: React.FC<GameUIProps> = ({
 
   // Start a Direct Ghost Challenge against any World/Regional Leaderboard entry
   const handleStartGhostChallenge = useCallback(
-    (entry: LeaderboardEntry, targetTrack: Track) => {
+    (entry: LeaderboardEntry, targetTrack: Track, lapsOverride?: number) => {
       onSelectTrack(targetTrack);
       setActiveChallengeEntry(entry);
       setActiveOnlineRoom(null);
@@ -330,7 +484,7 @@ export const GameUI: React.FC<GameUIProps> = ({
           ? entry.ghostPath
           : getPerfectLapGuide(targetTrack, carStats[entry.carType]?.grip || 0.08, 1).perfectPath;
 
-      const requiredLaps = Math.max(1, totalLaps);
+      const requiredLaps = Math.max(1, lapsOverride ?? totalLaps);
       const ghostLapPaths = Array.from({ length: requiredLaps }, () => ghostTrajectory);
 
       const challengePlayers: Player[] = [
@@ -366,6 +520,7 @@ export const GameUI: React.FC<GameUIProps> = ({
 
       useGameStore.setState({
         selectedTrack: targetTrack,
+        totalLaps: requiredLaps,
         players: challengePlayers,
         activePlayerIndex: 0,
         phase: 'drawing',
@@ -431,7 +586,187 @@ export const GameUI: React.FC<GameUIProps> = ({
     audio.playBeep(520, 0.05, 'sine');
   };
 
+  // Instant play: the SELECTED track (Óvalo only on the very first run,
+  // the last one played after that) + 1 lap + Vs IA, straight into
+  // drawing (<10 s to play). Never force Óvalo again — that was the
+  // "always the same circuit" bug Diego reported.
+  const handleQuickPlay = () => {
+    activeLinkChallengeRef.current = null;
+    activeDailyKeyRef.current = null;
+    setDailyDoneToday(false);
+    onSelectTrack(selectedTrack);
+    onSetGameMode('ai');
+    setTotalLaps(1);
+    useGameStore.setState({ selectedTrack, gameMode: 'ai', totalLaps: 1 });
+    setActiveChallengeEntry(null);
+    setActiveOnlineRoom(null);
+    onSetupPlayers([
+      {
+        name: playersForm[0].name || 'Jugador',
+        carType: playersForm[0].carType,
+        color: playersForm[0].color,
+        isAI: false
+      },
+      {
+        name:
+          selectedAiArchetype === 'apex_master'
+            ? 'Apex Master IA'
+            : selectedAiArchetype === 'aggressive'
+              ? 'Predator IA'
+              : 'Guardian IA',
+        carType: 'balanced',
+        color: resolvedAiColor,
+        isAI: true,
+        aiArchetype: selectedAiArchetype
+      }
+    ]);
+    audio.playBeep(440, 0.1, 'sine');
+  };
+
+  // Race against your own best traced lap on this track (fully offline).
+  const handleStartLocalGhost = () => {
+    const ghost = localGhosts[selectedTrack.id];
+    if (!ghost) return;
+    activeLinkChallengeRef.current = null;
+    activeDailyKeyRef.current = null;
+    setDailyDoneToday(false);
+    const entry: LeaderboardEntry = {
+      id: `local-${selectedTrack.id}`,
+      trackId: selectedTrack.id,
+      driverName: `Tu fantasma`,
+      regionCode: playerRegion,
+      regionName: 'Local',
+      carType: ghost.carType,
+      carColor: ghost.color,
+      lapTimeMs: ghost.lapTimeMs,
+      apexScore: 0,
+      smoothnessScore: 0,
+      topSpeedKmh: 0,
+      weather,
+      createdAt: Date.now(),
+      challengeCode: 'LOCAL',
+      ghostPath: ghost.path
+    };
+    handleStartGhostChallenge(entry, selectedTrack);
+  };
+
+  // Accept a challenge that arrived via a shared link (#r=...): straight into
+  // that track, 1 lap, against the challenger's ghost/mark.
+  const handleAcceptLinkChallenge = () => {
+    const challenge = incomingChallenge;
+    if (!challenge) return;
+    const targetTrack = tracks.find((t) => t.id === challenge.trackId) || selectedTrack;
+    activeLinkChallengeRef.current = challenge;
+    activeDailyKeyRef.current = null;
+    setDailyDoneToday(false);
+    const entry: LeaderboardEntry = {
+      id: `link-${challenge.trackId}-${challenge.timeMs}`,
+      trackId: challenge.trackId,
+      driverName: challenge.driverName || 'Un amigo',
+      regionCode: playerRegion,
+      regionName: 'Reto por enlace',
+      carType: challenge.carType || 'balanced',
+      carColor: challenge.carColor || '#f43f5e',
+      lapTimeMs: challenge.timeMs,
+      apexScore: 0,
+      smoothnessScore: 0,
+      topSpeedKmh: 0,
+      weather,
+      createdAt: Date.now(),
+      challengeCode: 'LINK',
+      ghostPath: challenge.ghostPath
+    };
+    setIncomingChallenge(null);
+    handleStartGhostChallenge(entry, targetTrack, 1);
+    audio.playBeep(520, 0.1, 'sine');
+  };
+
+  // Daily challenge: today's seeded track + weather + light, solo, 1 lap.
+  const handleStartDailyChallenge = () => {
+    const daily = getDailyChallenge();
+    const targetTrack = tracks.find((t) => t.id === daily.trackId) || tracks[0];
+    activeDailyKeyRef.current = daily.dateKey;
+    activeLinkChallengeRef.current = null;
+    setActiveChallengeEntry(null);
+    setActiveOnlineRoom(null);
+    onSelectTrack(targetTrack);
+    onSetGameMode('solo');
+    setTotalLaps(1);
+    setLightingPreset(daily.lighting);
+    setWeather(daily.weather);
+    useGameStore.setState({
+      selectedTrack: targetTrack,
+      gameMode: 'solo',
+      totalLaps: 1,
+      lightingPreset: daily.lighting,
+      weather: daily.weather
+    });
+    onSetupPlayers([
+      {
+        name: playersForm[0].name || 'Piloto Solo',
+        carType: playersForm[0].carType,
+        color: playersForm[0].color,
+        isAI: false
+      }
+    ]);
+    audio.playBeep(500, 0.1, 'sine');
+  };
+
+  // Share this race as a challenge: Web Share API (with PNG card when the
+  // platform accepts files), clipboard fallback with visual confirmation.
+  const handleShareChallenge = async (myTimeMs: number, isRecord: boolean) => {
+    const ghost = loadGhosts()[selectedTrack.id];
+    const payload: ChallengePayload = {
+      trackId: selectedTrack.id,
+      timeMs: myTimeMs,
+      stars: lastRaceStars || 0,
+      driverName: playersForm[0].name,
+      carType: playersForm[0].carType,
+      carColor: playersForm[0].color,
+      ghostPath: ghost?.path
+    };
+    const url = buildChallengeUrl(payload);
+    const text = buildShareText(payload, selectedTrack.name, isRecord);
+    try {
+      const nav = navigator as Navigator & {
+        canShare?: (data: ShareData) => boolean;
+      };
+      if (typeof navigator.share === 'function') {
+        const png = await generateResultCardPng({
+          trackName: selectedTrack.name,
+          timeMs: myTimeMs,
+          stars: lastRaceStars || 0,
+          isRecord
+        });
+        if (png && nav.canShare) {
+          const file = new File([png], 'draw-race-resultado.png', { type: 'image/png' });
+          if (nav.canShare({ files: [file] })) {
+            await navigator.share({ title: 'Draw Race — ¿Lo superas?', text, url, files: [file] });
+            setShareFeedback('¡Reto compartido!');
+            return;
+          }
+        }
+        await navigator.share({ title: 'Draw Race — ¿Lo superas?', text, url });
+        setShareFeedback('¡Reto compartido!');
+        return;
+      }
+      throw new Error('share unavailable');
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return; // user cancelled
+      try {
+        await navigator.clipboard.writeText(`${text} ${url}`);
+        setShareFeedback('¡Enlace de reto copiado! Pégalo donde quieras.');
+        audio.playBeep(660, 0.06, 'sine');
+      } catch {
+        setShareFeedback('No se pudo compartir en este dispositivo.');
+      }
+    }
+  };
+
   const handleStartSetup = () => {
+    activeLinkChallengeRef.current = null;
+    activeDailyKeyRef.current = null;
+    setDailyDoneToday(false);
     setActiveChallengeEntry(null);
     setActiveOnlineRoom(null);
     const list: {
@@ -561,7 +896,7 @@ export const GameUI: React.FC<GameUIProps> = ({
 
           {phase === 'menu' && (
             <button
-              onClick={handleStartSetup}
+              onClick={handleQuickPlay}
               className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 fill-slate-950" />
@@ -579,9 +914,79 @@ export const GameUI: React.FC<GameUIProps> = ({
         </div>
       </div>
 
+      {/* INCOMING LINK CHALLENGE BANNER */}
+      {phase === 'menu' && incomingChallenge && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-rose-500/25 via-slate-900 to-amber-500/25 border border-rose-400/60 rounded-xl px-3 py-2.5 shadow-lg animate-fadeIn">
+          <div className="flex items-center gap-2 min-w-0">
+            <Swords className="w-5 h-5 text-rose-400 shrink-0" />
+            <p className="text-xs sm:text-sm text-white font-bold">
+              ¡Te han retado{incomingChallenge.driverName ? ` ${incomingChallenge.driverName}` : ''}!
+              Bate{' '}
+              <span className="text-amber-300 font-mono">{formatTimeEs(incomingChallenge.timeMs)}</span>{' '}
+              en{' '}
+              <span className="text-amber-300">
+                {tracks.find((t) => t.id === incomingChallenge.trackId)?.name || 'este circuito'}
+              </span>
+              {incomingChallenge.ghostPath ? ' — su fantasma corre contigo 👻' : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleAcceptLinkChallenge}
+              className="px-3.5 py-2 min-h-[40px] rounded-xl bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap"
+            >
+              ACEPTAR RETO
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingChallenge(null)}
+              className="px-2.5 py-2 min-h-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-all cursor-pointer"
+            >
+              Ahora no
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* PHASE 1: COMPACT ZERO-SCROLL MENU (TRACK, MODE & LAPS IN ONE VIEWPORT) */}
       {phase === 'menu' && (
         <div className="flex flex-col gap-2.5 sm:gap-3 animate-fadeIn">
+          {/* DAILY CHALLENGE CARD */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-cyan-400/40 rounded-xl px-3 py-2.5 shadow-md">
+            <div className="flex items-center gap-2 min-w-0">
+              <Calendar className="w-4.5 h-4.5 text-cyan-300 shrink-0" />
+              <p className="text-xs sm:text-sm text-slate-200">
+                <span className="font-extrabold text-cyan-300">RETO DE HOY:</span>{' '}
+                <span className="font-bold text-white">
+                  {tracks.find((t) => t.id === dailyChallenge.trackId)?.name}
+                </span>{' '}
+                · {dailyChallenge.weather === 'rain' ? '🌧️ Lluvia' : '☀️ Seco'} ·{' '}
+                {dailyChallenge.lighting === 'day'
+                  ? 'Día'
+                  : dailyChallenge.lighting === 'sunset'
+                    ? 'Atardecer'
+                    : 'Noche'}
+                {dailyStreak.streak > 0 && (
+                  <span className="text-amber-300 font-bold">
+                    {' '}
+                    · <Flame className="w-3.5 h-3.5 inline -mt-0.5" /> Racha: {dailyStreak.streak}{' '}
+                    {dailyStreak.streak === 1 ? 'día' : 'días'}
+                  </span>
+                )}
+                {dailyStreak.lastPlayedDate === dailyChallenge.dateKey && (
+                  <span className="text-emerald-300 font-bold"> · ✔ Hecho hoy</span>
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleStartDailyChallenge}
+              className="px-3 py-2 min-h-[38px] rounded-xl bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-slate-950 font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap"
+            >
+              JUGAR RETO DE HOY
+            </button>
+          </div>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 sm:gap-3">
             {/* 1. COMPACT TRACK SELECTOR */}
             <div className="lg:col-span-7 flex flex-col gap-2 bg-slate-900 border border-slate-800 p-3 sm:p-4 rounded-xl shadow-md">
@@ -590,13 +995,14 @@ export const GameUI: React.FC<GameUIProps> = ({
                   <Sliders className="w-4 h-4 text-amber-400" />
                   1. Selecciona el Circuito
                 </h3>
-                <span className="text-[11px] text-slate-400 font-mono">
-                  {selectedTrack.difficulty}
+                <span className="text-[11px] text-amber-300 font-mono font-bold" title="Estrellas totales ganadas">
+                  ★ {totalStars(trackStars)}/18 · {selectedTrack.difficulty}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {tracks.map((tk) => {
+                  // All tracks playable from the start — stars are medals, not locks.
                   const isSelected = tk.id === selectedTrack.id;
                   const diffText =
                     tk.difficulty === 'Fácil'
@@ -621,10 +1027,10 @@ export const GameUI: React.FC<GameUIProps> = ({
                         onSelectTrack(tk);
                         audio.playBeep(330, 0.08, 'sine');
                       }}
-                      className={`flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-xl border transition-all duration-150 cursor-pointer min-h-[54px] ${
+                      className={`flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-xl border transition-all duration-150 min-h-[54px] ${
                         isSelected
-                          ? 'bg-slate-800/95 border-amber-400 shadow-sm'
-                          : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40'
+                          ? 'bg-slate-800/95 border-amber-400 shadow-sm cursor-pointer'
+                          : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40 cursor-pointer'
                       }`}
                     >
                       {/* Mini SVG Track Silhouette Preview */}
@@ -677,6 +1083,9 @@ export const GameUI: React.FC<GameUIProps> = ({
                               · {(trackRecords[tk.id] / 1000).toFixed(2)}s
                             </span>
                           )}
+                          <span className="text-[10px] font-mono font-bold text-amber-300">
+                            · {starIcons(trackStars[tk.id] || 0)}
+                          </span>
                         </div>
                         <p className="text-slate-400 text-[10px] truncate mt-0.5">
                           {tk.description}
@@ -774,6 +1183,18 @@ export const GameUI: React.FC<GameUIProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Local ghost challenge for the selected track (offline) */}
+              {localGhosts[selectedTrack.id] && (
+                <button
+                  type="button"
+                  onClick={handleStartLocalGhost}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/60 text-violet-200 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  title="Corre contra la trazada de tu mejor vuelta en este circuito, sin conexión"
+                >
+                  👻 Corre contra tu fantasma · {(localGhosts[selectedTrack.id].lapTimeMs / 1000).toFixed(2)}s
+                </button>
+              )}
 
               {/* 3. COMPACT LAP COUNT SELECTOR */}
               <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-1.5">
@@ -1340,6 +1761,61 @@ export const GameUI: React.FC<GameUIProps> = ({
                 </button>
               </div>
 
+              {/* Stars earned this race */}
+              {lastRaceStars !== null && (
+                <div className="max-w-2xl mx-auto w-full bg-amber-400/10 border border-amber-400/40 rounded-xl p-3 flex items-center justify-center gap-3">
+                  <span className="text-2xl sm:text-3xl tracking-widest text-amber-300 font-black">
+                    {starIcons(lastRaceStars)}
+                  </span>
+                  <span className="text-xs sm:text-sm text-amber-200 font-bold">
+                    {lastRaceStars === 3
+                      ? '¡Carrera perfecta! 3 estrellas'
+                      : lastRaceStars === 2
+                        ? '¡Muy buena! 2 estrellas — la tercera pide vuelta más rápida y sin golpes'
+                        : lastRaceStars === 1
+                            ? '1 estrella por terminar — baja tu mejor vuelta para ganar más'
+                            : 'Sin estrellas: termina la carrera para ganar la primera'}
+                  </span>
+                </div>
+              )}
+
+              {/* Link challenge outcome */}
+              {linkOutcome && (
+                <div
+                  className={`max-w-2xl mx-auto w-full border rounded-xl p-3 flex items-center justify-center gap-2 text-center ${
+                    linkOutcome.beaten
+                      ? 'bg-emerald-500/15 border-emerald-400/50'
+                      : 'bg-rose-500/15 border-rose-400/50'
+                  }`}
+                >
+                  <span className="text-xs sm:text-sm font-extrabold text-white">
+                    {linkOutcome.beaten
+                      ? `🏆 ¡RETO SUPERADO! Tu ${formatTimeEs(linkOutcome.myTimeMs)} bate los ${formatTimeEs(linkOutcome.challenge.timeMs)} del reto. ¡Devuélvelo con tu enlace de revancha!`
+                      : `Reto no superado: tu ${formatTimeEs(linkOutcome.myTimeMs)} contra los ${formatTimeEs(linkOutcome.challenge.timeMs)} del reto. La revancha es OTRA VEZ.`}
+                  </span>
+                </div>
+              )}
+
+              {/* Daily challenge completed */}
+              {dailyDoneToday && (
+                <div className="max-w-2xl mx-auto w-full bg-cyan-500/15 border border-cyan-400/50 rounded-xl p-2.5 flex items-center justify-center gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold text-cyan-200">
+                    📅 RETO DE HOY completado
+                    {dailyStreak.streak > 0 &&
+                      ` · 🔥 Racha de ${dailyStreak.streak} ${dailyStreak.streak === 1 ? 'día' : 'días'}`}
+                  </span>
+                </div>
+              )}
+
+              {/* "So close" hook — right before the OTRA VEZ decision */}
+              {almostMessage && (
+                <div className="max-w-2xl mx-auto w-full bg-rose-500/10 border border-rose-400/40 rounded-xl p-2.5 flex items-center justify-center">
+                  <span className="text-xs sm:text-sm font-bold text-rose-200 text-center">
+                    {almostMessage}
+                  </span>
+                </div>
+              )}
+
               {/* Global & Regional Ranking Publication + Shareable Challenge Code Banner */}
               {publishedEntry && (
                 <div className="max-w-2xl mx-auto w-full bg-gradient-to-r from-amber-500/15 via-slate-950 to-emerald-500/15 border border-amber-400/40 rounded-xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
@@ -1494,6 +1970,54 @@ export const GameUI: React.FC<GameUIProps> = ({
               </div>
             </div>
 
+            {/* VIRAL SHARE PANEL — turn this result into a challenge */}
+            {(() => {
+              const validHuman = raceResults.filter((r) => {
+                const pl = players.find((p) => p.id === r.playerId);
+                return (
+                  pl &&
+                  !pl.isAI &&
+                  !pl.id.startsWith('ghost-rival') &&
+                  !pl.id.startsWith('remote-') &&
+                  r.finished &&
+                  !r.disqualified &&
+                  (r.bestLap || r.time) > 1000
+                );
+              });
+              if (validHuman.length === 0) return null;
+              const best = validHuman.reduce((b, c) =>
+                (c.bestLap || c.time) < (b.bestLap || b.time) ? c : b
+              );
+              const myTimeMs = Math.round(best.bestLap || best.time);
+              const isRecord = newRecordPlayerId === best.playerId;
+              return (
+                <div className="bg-gradient-to-r from-rose-500/20 via-slate-900 to-amber-500/20 border border-rose-400/50 rounded-xl p-3 flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleShareChallenge(myTimeMs, isRecord)}
+                    className="min-h-[46px] flex items-center justify-center gap-2 bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 active:scale-[0.98] text-white text-sm font-extrabold py-2.5 px-6 rounded-xl cursor-pointer shadow-lg transition-all"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>
+                      {linkOutcome
+                        ? 'REVANCHA: DESAFÍA CON TU TIEMPO'
+                        : isRecord
+                          ? '🏆 ¡RÉCORD! DESAFIAR A UN AMIGO'
+                          : 'DESAFIAR A UN AMIGO'}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-slate-300 text-center">
+                    Genera un enlace con tu tiempo
+                    {lastRaceStars ? ` y tus ${lastRaceStars}★` : ''} en {selectedTrack.name}:
+                    quien lo abra juega tu reto directo, con tu fantasma si cabe.
+                  </p>
+                  {shareFeedback && (
+                    <p className="text-[11px] font-bold text-emerald-300">{shareFeedback}</p>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* STICKY BOTTOM BAR FOR RESULTS — ALWAYS VISIBLE */}
             <div className="sticky bottom-2 z-30 bg-slate-900/95 border border-slate-800 p-2.5 sm:p-3 rounded-xl shadow-2xl grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2">
               <button
@@ -1504,7 +2028,18 @@ export const GameUI: React.FC<GameUIProps> = ({
                 className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Volver a Jugar</span>
+                <span>OTRA VEZ</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  audio.playBeep(392, 0.1, 'sine');
+                  useGameStore.getState().goToMenu();
+                }}
+                className="min-h-[44px] flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-cyan-300 border border-cyan-500/40 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer transition-all whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>CAMBIAR CIRCUITO</span>
               </button>
 
               <button

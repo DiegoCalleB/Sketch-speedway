@@ -84,6 +84,7 @@ export interface RaceResultItem {
   lapTimes?: number[];
   bestLap?: number;
   totalLaps?: number;
+  chassisHealth?: number;
 }
 
 export interface Player {

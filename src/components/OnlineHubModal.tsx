@@ -118,6 +118,17 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
     }
   }, [isOpen, filterTrackId, rankingScope, filterRegionCode]);
 
+  // The WebSocket only lives while the hub is open (or a room race is in
+  // progress). Opening the hub connects; closing it releases the socket so
+  // solo play never triggers a reconnect loop (critical inside Capacitor).
+  useEffect(() => {
+    if (isOpen) {
+      onlineClient.ensureConnected();
+    } else {
+      onlineClient.releaseConnection();
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     const unsubscribe = onlineClient.subscribe((evt) => {
       setWsConnected(onlineClient.connected);

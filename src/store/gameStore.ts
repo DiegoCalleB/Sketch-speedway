@@ -101,12 +101,26 @@ interface GameState {
   stopReplay: () => void;
   clearDrawnPaths: () => void;
   restartGame: () => void;
+  restartToDrawing: () => void;
   goToMenu: () => void;
+}
+
+/** First ever run lands on Óvalo (tutorial); after that, resume the last
+ *  track actually played so the game doesn't always open on the same one. */
+function initialTrack(): Track {
+  try {
+    const lastId = localStorage.getItem('drawrace_f1_last_track_v1');
+    const last = lastId ? TRACKS.find((t) => t.id === lastId) : undefined;
+    if (last) return last;
+  } catch {
+    // storage unavailable — fall through to Óvalo
+  }
+  return TRACKS.find((t) => t.id === 'oval') || TRACKS[0];
 }
 
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
-  selectedTrack: TRACKS[0],
+  selectedTrack: initialTrack(),
   gameMode: 'ai',
   totalLaps: 3,
   lightingPreset: 'day',
@@ -324,6 +338,26 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   clearDrawnPaths: () => {
+    set((state) => ({
+      players: state.players.map((p) => ({
+        ...p,
+        drawnPath: [],
+        lapPaths: [],
+        isReady: p.isAI,
+        finished: false,
+        raceTime: 0,
+        disqualified: false
+      })),
+      raceResults: null,
+      telemetries: {},
+      activePlayerIndex: 0,
+      isReplaying: false,
+      phase: 'drawing'
+    }));
+  },
+
+  restartToDrawing: () => {
+    // Instant rematch: same track/mode/laps/players, straight back to drawing.
     set((state) => ({
       players: state.players.map((p) => ({
         ...p,
