@@ -16,6 +16,7 @@ import {
 } from '../utils/onlineMultiplayer';
 import { computeTelemetryEvaluation, getPerfectLapGuide } from '../utils/tracks';
 import { canOfferSameLineRematch, isSnapshotValidFor } from '../utils/rematch';
+import { AI_ARCHETYPES, aiArchetypeInfo, buildAiRival, resolveAiArchetype } from '../utils/aiArchetypes';
 import {
   loadStars,
   saveStars,
@@ -106,8 +107,8 @@ export const GameUI: React.FC<GameUIProps> = ({
     }) &&
     canOfferSameLineRematch({ players, totalLaps, isReplaying: false });
   const [isMuted, setIsMuted] = useState(audio.getMuted());
-  const [selectedAiArchetype, setSelectedAiArchetype] = useState<AIArchetype>(
-    () => loadSetup().aiArchetype ?? 'apex_master'
+  const [selectedAiArchetype, setSelectedAiArchetype] = useState<AIArchetype>(() =>
+    resolveAiArchetype(loadSetup().aiArchetype)
   );
   const [resultsTab, setResultsTab] = useState<'podium' | 'telemetry'>('podium');
 
@@ -796,18 +797,9 @@ export const GameUI: React.FC<GameUIProps> = ({
         color: playersForm[0].color,
         isAI: false
       });
-      list.push({
-        name:
-          selectedAiArchetype === 'apex_master'
-            ? 'Apex Master IA'
-            : selectedAiArchetype === 'aggressive'
-              ? 'Predator IA'
-              : 'Guardian IA',
-        carType: 'balanced',
-        color: resolvedAiColor,
-        isAI: true,
-        aiArchetype: selectedAiArchetype
-      });
+      // The bot races with EXACTLY the archetype picked in the wizard
+      // (Paso 2 selector) or remembered from the saved setup — no surprises.
+      list.push(buildAiRival(selectedAiArchetype, resolvedAiColor));
     } else {
       for (let i = 0; i < numPlayers; i++) {
         list.push({
@@ -1266,6 +1258,54 @@ export const GameUI: React.FC<GameUIProps> = ({
                   )}
                 </div>
 
+                {/* AI rival selector — only in «Vs IA»: the archetype used to
+                    be pickable solely on car_selection, which the wizard and
+                    «¡JUGAR YA!» skip, so the bot raced with an unseen default.
+                    The pick is the same state persisted in drawrace_f1_setup_v1
+                    and consumed by handleStartSetup via buildAiRival. */}
+                {gameMode === 'ai' && !activeOnlineRoom && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5 px-0.5">
+                      <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                      Tu rival de IA
+                    </span>
+                    <div className="flex flex-col gap-1.5">
+                      {AI_ARCHETYPES.map((arch) => {
+                        const active = selectedAiArchetype === arch.id;
+                        return (
+                          <button
+                            key={arch.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedAiArchetype(arch.id);
+                              audio.playBeep(392, 0.08, 'sine');
+                            }}
+                            className={`flex items-center gap-3 text-left p-3 min-h-[52px] rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-slate-800 border-amber-400 shadow-sm'
+                                : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            <span className="flex-1 min-w-0">
+                              <span className="block font-bold text-white text-sm">{arch.name}</span>
+                              <span className="block text-[11px] text-slate-400">{arch.trait}</span>
+                            </span>
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                                active
+                                  ? 'bg-amber-400 border-amber-300 text-slate-950'
+                                  : 'border-slate-700 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[3]" />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {gameMode === 'multiplayer' && (
                   <div className="flex items-center justify-between bg-slate-950/50 border border-slate-800 rounded-xl px-3 py-2">
                     <span className="text-xs font-bold text-white">Jugadores locales</span>
@@ -1304,7 +1344,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                     {gameMode === 'solo'
                       ? 'Contrarreloj'
                       : gameMode === 'ai'
-                        ? 'Vs IA'
+                        ? `Vs IA · ${aiArchetypeInfo(selectedAiArchetype).name}`
                         : `${numPlayers} Local`}
                     {' · '}
                     {totalLaps === 1 ? '1 vuelta' : `${totalLaps} vueltas`}
