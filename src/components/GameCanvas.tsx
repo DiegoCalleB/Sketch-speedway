@@ -30,6 +30,12 @@ import {
 import { stepVehiclePhysics, resolveCarCollisions } from '../utils/vehiclePhysics';
 import { useGameStore } from '../store/gameStore';
 import { tutorialSeen, markTutorialSeen } from '../utils/progress';
+import {
+  advanceGuidedTutorial,
+  initialGuidedStep,
+  type GuidedTutorialEvent,
+  type GuidedTutorialStep
+} from '../utils/firstRun';
 import { canOfferSameLineRematch } from '../utils/rematch';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
@@ -284,7 +290,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [isRacePaused, setIsRacePaused] = useState(false);
   const isRacePausedRef = useRef(false);
   const pauseStartedAtRef = useRef(0);
-  const [showTutorial, setShowTutorial] = useState<boolean>(() => !tutorialSeen());
+  // Guided first-run tutorial (Fase 2): 2 steps during the first drawing
+  // phase. The drawrace_f1_tutorial_seen_v1 flag is marked ONLY when the
+  // first lap is completed or the player explicitly skips — never at the
+  // first stroke (the old one-liner vanished forever there), and if the
+  // first stroke is erased by an error the help comes back to step 1.
+  const [tutorialStep, setTutorialStep] = useState<GuidedTutorialStep>(() =>
+    initialGuidedStep(tutorialSeen())
+  );
+  const applyTutorialEvent = (event: GuidedTutorialEvent) => {
+    setTutorialStep((prev) => {
+      const next = advanceGuidedTutorial(prev, event);
+      if (next.markSeen) markTutorialSeen();
+      return next.step;
+    });
+  };
   const segmentSnapshotsRef = useRef<{ sector: number; length: number }[]>([]);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
   const isReplayPausedRef = useRef(false);
@@ -449,6 +469,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ? redrawLapTarget + 1
       : Math.min(totalLaps, activePlayerSavedLaps.length + 1);
   const isDrawingBlockedByReady = allPlayersReady && redrawLapTarget === null;
+
+  // Guided tutorial completion / reappearance (Fase 2). A lap saved by ANY
+  // human player completes the tutorial (marks the flag seen). If the player
+  // is back on step 2 with an empty canvas and no lap saved — their stroke
+  // was erased by an error or an undo — the help returns to step 1.
+  const anyHumanLapSaved = players.some((p) => !p.isAI && (p.lapPaths?.length || 0) > 0);
+  useEffect(() => {
+    if (tutorialStep !== 'done' && anyHumanLapSaved) {
+      applyTutorialEvent('lapCompleted');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tutorialStep, anyHumanLapSaved]);
+  useEffect(() => {
+    if (
+      phase === 'drawing' &&
+      tutorialStep === 'sectors' &&
+      !isDrawing &&
+      !hasDrawnPoints &&
+      !anyHumanLapSaved
+    ) {
+      applyTutorialEvent('strokeErased');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, tutorialStep, isDrawing, hasDrawnPoints, anyHumanLapSaved]);
 
   // Compute exact start anchor for the current lap being drawn (gridPos for V1, or previous lap's finish exit for V2..N)
   const midStartLine = {
@@ -1411,10 +1455,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // ignore pointer capture error
     }
 
-    if (showTutorial) {
-      setShowTutorial(false);
-      markTutorialSeen();
-    }
+    // First valid stroke: advance the guided tutorial to step 2 (sectors /
+    // finish line). It is NOT marked seen here — only a completed lap or an
+    // explicit skip does that, so an erased first stroke brings help back.
+    applyTutorialEvent('strokeStarted');
     segmentSnapshotsRef.current = [];
 
     setShowGuide(false);
@@ -2774,11 +2818,29 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           </div>
         )}
 
-        {/* First-run one-line tutorial */}
-        {phase === 'drawing' && showTutorial && (
+        {/* First-run guided tutorial (Fase 2): 2 short steps, skippable,
+            never blocks drawing (only the Saltar button takes touches). */}
+        {phase === 'drawing' && tutorialStep !== 'done' && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
             <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl text-center leading-snug max-w-[92vw]">
-              ✏️ Dibuja tu camino: la velocidad de tu dedo es la velocidad del coche
+              {tutorialStep === 'speed' ? (
+                <span>
+                  ✏️ 1/2 · Dibuja la trazada: cuanto más rápido muevas el dedo, más rápido irá el
+                  coche en ese tramo. En las curvas, ve despacio.
+                </span>
+              ) : (
+                <span>
+                  🏁 2/2 · Pasa por los sectores S1 → S2 → S3 en orden y cruza la meta para guardar
+                  la vuelta.
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => applyTutorialEvent('skipped')}
+                className="pointer-events-auto ml-2 align-middle bg-slate-950/85 text-amber-300 font-bold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer"
+              >
+                Saltar
+              </button>
             </div>
           </div>
         )}
