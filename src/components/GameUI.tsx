@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
-import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar } from 'lucide-react';
+import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { audio } from '../utils/audio';
 import { TelemetryLab } from './TelemetryLab';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
@@ -20,6 +20,8 @@ import {
   saveStars,
   totalStars,
   saveLastTrackId,
+  loadSetup,
+  saveSetup,
   computeStars,
   starIcons,
   loadGhosts,
@@ -88,8 +90,19 @@ export const GameUI: React.FC<GameUIProps> = ({
   const weather = useGameStore((s) => s.weather);
   const setWeather = useGameStore((s) => s.setWeather);
   const [isMuted, setIsMuted] = useState(audio.getMuted());
-  const [selectedAiArchetype, setSelectedAiArchetype] = useState<AIArchetype>('apex_master');
+  const [selectedAiArchetype, setSelectedAiArchetype] = useState<AIArchetype>(
+    () => loadSetup().aiArchetype ?? 'apex_master'
+  );
   const [resultsTab, setResultsTab] = useState<'podium' | 'telemetry'>('podium');
+
+  // Menu wizard (Circuito → Modo → Carrera). The old single-column menu was
+  // ~1.500 px tall on a phone and relied on document scroll, which failed
+  // Diego in his webview (2026-12-27). Each step now fits one viewport and
+  // lives inside its own touch scroller (see .scroll-touch in index.css).
+  const [menuStep, setMenuStep] = useState<1 | 2 | 3>(1);
+  React.useEffect(() => {
+    if (phase === 'menu') setMenuStep(1);
+  }, [phase]);
 
   // Online Hub Modal & Regional Profile State
   const [onlineHubOpen, setOnlineHubOpen] = useState(false);
@@ -175,7 +188,20 @@ export const GameUI: React.FC<GameUIProps> = ({
   });
   const [aiColor, setAiColor] = useState<string>(CAR_LIVERY_PALETTE[1].hex);
 
-  const [numPlayers, setNumPlayers] = useState(2); // for multiplayer local
+  const [numPlayers, setNumPlayers] = useState(() => loadSetup().numPlayers ?? 2); // for multiplayer local
+
+  // Persist the last used setup so the wizard and «¡JUGAR YA!» resume it on
+  // the next visit (same pattern as drawrace_f1_last_track_v1).
+  React.useEffect(() => {
+    saveSetup({
+      gameMode,
+      totalLaps,
+      lightingPreset,
+      weather,
+      numPlayers,
+      aiArchetype: selectedAiArchetype
+    });
+  }, [gameMode, totalLaps, lightingPreset, weather, numPlayers, selectedAiArchetype]);
 
   React.useEffect(() => {
     if (phase === 'results' && raceResults && raceResults.length > 0) {
@@ -586,41 +612,15 @@ export const GameUI: React.FC<GameUIProps> = ({
     audio.playBeep(520, 0.05, 'sine');
   };
 
-  // Instant play: the SELECTED track (Óvalo only on the very first run,
-  // the last one played after that) + 1 lap + Vs IA, straight into
-  // drawing (<10 s to play). Never force Óvalo again — that was the
-  // "always the same circuit" bug Diego reported.
+  // Instant play with the CURRENT/LAST setup: selected track (Óvalo only
+  // on the very first run, the last one played after that), the mode, laps,
+  // light and weather as configured in the wizard — straight into drawing
+  // (<10 s to play). Never force Óvalo or Vs IA again — those were the
+  // "always the same circuit" bugs Diego reported. handleStartSetup builds
+  // the player list from the live configuration and clears any pending
+  // challenge context.
   const handleQuickPlay = () => {
-    activeLinkChallengeRef.current = null;
-    activeDailyKeyRef.current = null;
-    setDailyDoneToday(false);
-    onSelectTrack(selectedTrack);
-    onSetGameMode('ai');
-    setTotalLaps(1);
-    useGameStore.setState({ selectedTrack, gameMode: 'ai', totalLaps: 1 });
-    setActiveChallengeEntry(null);
-    setActiveOnlineRoom(null);
-    onSetupPlayers([
-      {
-        name: playersForm[0].name || 'Jugador',
-        carType: playersForm[0].carType,
-        color: playersForm[0].color,
-        isAI: false
-      },
-      {
-        name:
-          selectedAiArchetype === 'apex_master'
-            ? 'Apex Master IA'
-            : selectedAiArchetype === 'aggressive'
-              ? 'Predator IA'
-              : 'Guardian IA',
-        carType: 'balanced',
-        color: resolvedAiColor,
-        isAI: true,
-        aiArchetype: selectedAiArchetype
-      }
-    ]);
-    audio.playBeep(440, 0.1, 'sine');
+    handleStartSetup();
   };
 
   // Race against your own best traced lap on this track (fully offline).
@@ -818,8 +818,13 @@ export const GameUI: React.FC<GameUIProps> = ({
     audio.playBeep(440, 0.1, 'sine');
   };
 
+  const inShell = phase === 'menu' || phase === 'car_selection';
+
   return (
-    <div className="w-full flex flex-col gap-2 sm:gap-3" id="game-dashboard-ui">
+    <div
+      className={`w-full flex flex-col gap-2 sm:gap-3 ${inShell ? 'flex-1 min-h-0' : ''}`}
+      id="game-dashboard-ui"
+    >
       {/* ONLINE RANKING, GHOST CHALLENGES & MULTIPLAYER ROOMS MODAL */}
       <OnlineHubModal
         isOpen={onlineHubOpen}
@@ -874,11 +879,12 @@ export const GameUI: React.FC<GameUIProps> = ({
               setOnlineHubOpen(true);
               audio.playBeep(520, 0.06, 'sine');
             }}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-300 font-extrabold text-xs transition-all cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[40px] min-w-[40px] justify-center rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-300 font-extrabold text-xs transition-all cursor-pointer whitespace-nowrap"
             title="Clasificación Mundial y Regional y Retos Fantasma"
+            aria-label="Ranking y Retos"
           >
-            <Trophy className="w-3.5 h-3.5 text-amber-400" />
-            <span>Ranking & Retos</span>
+            <Trophy className="w-4 h-4 text-amber-400" />
+            <span className="hidden md:inline">Ranking & Retos</span>
           </button>
 
           <button
@@ -887,11 +893,12 @@ export const GameUI: React.FC<GameUIProps> = ({
               setOnlineHubOpen(true);
               audio.playBeep(560, 0.06, 'sine');
             }}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-300 font-extrabold text-xs transition-all cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 min-h-[40px] min-w-[40px] justify-center rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 border border-cyan-400/50 text-cyan-300 font-extrabold text-xs transition-all cursor-pointer whitespace-nowrap"
             title="Jugar Online con amigos desde distintos dispositivos"
+            aria-label="Salas Online"
           >
-            <Globe className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Salas Online</span>
+            <Globe className="w-4 h-4 text-cyan-400" />
+            <span className="hidden md:inline">Salas Online</span>
           </button>
 
           {phase === 'menu' && (
@@ -949,192 +956,225 @@ export const GameUI: React.FC<GameUIProps> = ({
         </div>
       )}
 
-      {/* PHASE 1: COMPACT ZERO-SCROLL MENU (TRACK, MODE & LAPS IN ONE VIEWPORT) */}
+      {/* DAILY CHALLENGE STRIP — compact, fixed under the header */}
       {phase === 'menu' && (
-        <div className="flex flex-col gap-2.5 sm:gap-3 animate-fadeIn">
-          {/* DAILY CHALLENGE CARD */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-cyan-400/40 rounded-xl px-3 py-2.5 shadow-md">
-            <div className="flex items-center gap-2 min-w-0">
-              <Calendar className="w-4.5 h-4.5 text-cyan-300 shrink-0" />
-              <p className="text-xs sm:text-sm text-slate-200">
-                <span className="font-extrabold text-cyan-300">RETO DE HOY:</span>{' '}
-                <span className="font-bold text-white">
-                  {tracks.find((t) => t.id === dailyChallenge.trackId)?.name}
-                </span>{' '}
-                · {dailyChallenge.weather === 'rain' ? '🌧️ Lluvia' : '☀️ Seco'} ·{' '}
-                {dailyChallenge.lighting === 'day'
-                  ? 'Día'
-                  : dailyChallenge.lighting === 'sunset'
-                    ? 'Atardecer'
-                    : 'Noche'}
-                {dailyStreak.streak > 0 && (
-                  <span className="text-amber-300 font-bold">
-                    {' '}
-                    · <Flame className="w-3.5 h-3.5 inline -mt-0.5" /> Racha: {dailyStreak.streak}{' '}
-                    {dailyStreak.streak === 1 ? 'día' : 'días'}
-                  </span>
-                )}
-                {dailyStreak.lastPlayedDate === dailyChallenge.dateKey && (
-                  <span className="text-emerald-300 font-bold"> · ✔ Hecho hoy</span>
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleStartDailyChallenge}
-              className="px-3 py-2 min-h-[38px] rounded-xl bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-slate-950 font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap"
-            >
-              JUGAR RETO DE HOY
-            </button>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 sm:gap-3">
-            {/* 1. COMPACT TRACK SELECTOR */}
-            <div className="lg:col-span-7 flex flex-col gap-2 bg-slate-900 border border-slate-800 p-3 sm:p-4 rounded-xl shadow-md">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                <h3 className="font-sans font-bold text-white text-xs sm:text-sm flex items-center gap-1.5">
-                  <Sliders className="w-4 h-4 text-amber-400" />
-                  1. Selecciona el Circuito
-                </h3>
-                <span className="text-[11px] text-amber-300 font-mono font-bold" title="Estrellas totales ganadas">
-                  ★ {totalStars(trackStars)}/18 · {selectedTrack.difficulty}
+        <div className="flex items-center justify-between gap-2 bg-slate-900 border border-cyan-400/40 rounded-xl px-3 py-2 shadow-md shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Calendar className="w-4 h-4 text-cyan-300 shrink-0" />
+            <p className="text-[11px] sm:text-xs text-slate-200 truncate">
+              <span className="font-extrabold text-cyan-300">RETO DE HOY:</span>{' '}
+              <span className="font-bold text-white">
+                {tracks.find((t) => t.id === dailyChallenge.trackId)?.name}
+              </span>{' '}
+              · {dailyChallenge.weather === 'rain' ? '🌧️ Lluvia' : '☀️ Seco'} ·{' '}
+              {dailyChallenge.lighting === 'day'
+                ? 'Día'
+                : dailyChallenge.lighting === 'sunset'
+                  ? 'Atardecer'
+                  : 'Noche'}
+              {dailyStreak.streak > 0 && (
+                <span className="text-amber-300 font-bold">
+                  {' '}
+                  · <Flame className="w-3 h-3 inline -mt-0.5" /> {dailyStreak.streak}
                 </span>
-              </div>
+              )}
+              {dailyStreak.lastPlayedDate === dailyChallenge.dateKey && (
+                <span className="text-emerald-300 font-bold"> · ✔ Hecho</span>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartDailyChallenge}
+            className="px-3 py-2 min-h-[40px] rounded-lg bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-slate-950 font-extrabold text-[11px] shadow-md transition-all cursor-pointer whitespace-nowrap shrink-0"
+          >
+            JUGAR RETO
+          </button>
+        </div>
+      )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {tracks.map((tk) => {
-                  // All tracks playable from the start — stars are medals, not locks.
-                  const isSelected = tk.id === selectedTrack.id;
-                  const diffText =
-                    tk.difficulty === 'Fácil'
-                      ? 'text-emerald-400'
-                      : tk.difficulty === 'Medio'
-                        ? 'text-amber-400'
-                        : 'text-rose-400';
-                  const centerlinePts = tk.outerBoundary
-                    .filter((_, i) => i % 2 === 0)
-                    .map((oPt, idx) => {
-                      const iPt = tk.innerBoundary[idx * 2] || oPt;
-                      return `${((oPt.x + iPt.x) * 0.5).toFixed(0)},${((oPt.y + iPt.y) * 0.5).toFixed(0)}`;
-                    })
-                    .join(' ');
-                  const isRealGp =
-                    tk.id === 'jarama' || tk.id === 'madring' || tk.id === 'monaco';
+      {/* MENU WIZARD — 3 steps (Circuito → Modo → Carrera), one viewport
+          each, inside its own touch scroller. Replaces the old single
+          ~1.500 px column that depended on document scroll. */}
+      {phase === 'menu' && (
+        <div className="flex flex-col gap-2 flex-1 min-h-0 animate-fadeIn">
+          {/* Step indicator — also a direct jump control */}
+          <div className="flex items-center gap-1.5 shrink-0" aria-label="Pasos de configuración">
+            {[
+              { n: 1 as const, label: 'Circuito' },
+              { n: 2 as const, label: 'Modo' },
+              { n: 3 as const, label: 'Carrera' }
+            ].map((s) => {
+              const state =
+                menuStep === s.n ? 'active' : menuStep > s.n ? 'done' : 'todo';
+              return (
+                <button
+                  key={s.n}
+                  type="button"
+                  onClick={() => {
+                    setMenuStep(s.n);
+                    audio.playBeep(300, 0.05, 'sine');
+                  }}
+                  className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-extrabold transition-all cursor-pointer min-h-[34px] ${
+                    state === 'active'
+                      ? 'bg-amber-400/15 border-amber-400 text-amber-300'
+                      : state === 'done'
+                        ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  {state === 'done' ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <span>{s.n}</span>
+                  )}
+                  <span>{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-                  return (
-                    <button
-                      key={tk.id}
-                      onClick={() => {
-                        onSelectTrack(tk);
-                        audio.playBeep(330, 0.08, 'sine');
-                      }}
-                      className={`flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-xl border transition-all duration-150 min-h-[54px] ${
-                        isSelected
-                          ? 'bg-slate-800/95 border-amber-400 shadow-sm cursor-pointer'
-                          : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40 cursor-pointer'
-                      }`}
-                    >
-                      {/* Mini SVG Track Silhouette Preview */}
-                      <div
-                        className={`w-12 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+          {/* Scrollable step content (internal touch scroll, see .scroll-touch) */}
+          <div className="scroll-touch flex-1 min-h-0">
+            {menuStep === 1 && (
+              <div className="bg-slate-900 border border-slate-800 p-3 rounded-xl shadow-md flex flex-col gap-2">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <h3 className="font-sans font-bold text-white text-xs sm:text-sm flex items-center gap-1.5">
+                    <Sliders className="w-4 h-4 text-amber-400" />
+                    Paso 1 · Elige el Circuito
+                  </h3>
+                  <span
+                    className="text-[11px] text-amber-300 font-mono font-bold"
+                    title="Estrellas totales ganadas"
+                  >
+                    ★ {totalStars(trackStars)}/18 · {selectedTrack.difficulty}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {tracks.map((tk) => {
+                    // All tracks playable from the start — stars are medals, not locks.
+                    const isSelected = tk.id === selectedTrack.id;
+                    const diffText =
+                      tk.difficulty === 'Fácil'
+                        ? 'text-emerald-400'
+                        : tk.difficulty === 'Medio'
+                          ? 'text-amber-400'
+                          : 'text-rose-400';
+                    const centerlinePts = tk.outerBoundary
+                      .filter((_, i) => i % 2 === 0)
+                      .map((oPt, idx) => {
+                        const iPt = tk.innerBoundary[idx * 2] || oPt;
+                        return `${((oPt.x + iPt.x) * 0.5).toFixed(0)},${((oPt.y + iPt.y) * 0.5).toFixed(0)}`;
+                      })
+                      .join(' ');
+                    const isRealGp =
+                      tk.id === 'jarama' || tk.id === 'madring' || tk.id === 'monaco';
+                    const shortName = tk.name.split('–')[0].trim();
+
+                    return (
+                      <button
+                        key={tk.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectTrack(tk);
+                          audio.playBeep(330, 0.08, 'sine');
+                        }}
+                        className={`relative flex flex-col gap-1.5 text-left p-2.5 rounded-xl border transition-all duration-150 min-h-[100px] cursor-pointer ${
                           isSelected
-                            ? 'bg-slate-950 border-amber-400/50'
-                            : 'bg-slate-900/90 border-slate-800'
+                            ? 'bg-slate-800/95 border-amber-400 shadow-sm'
+                            : 'bg-slate-950/55 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40'
                         }`}
                       >
-                        <svg viewBox="40 20 720 460" className="w-10 h-6 overflow-visible">
-                          <polygon
-                            points={centerlinePts}
-                            fill="none"
-                            stroke="#0f172a"
-                            strokeWidth="34"
-                            strokeLinejoin="round"
-                            strokeLinecap="round"
-                          />
-                          <polygon
-                            points={centerlinePts}
-                            fill="none"
-                            stroke={isSelected ? '#fbbf24' : isRealGp ? '#38bdf8' : '#94a3b8'}
-                            strokeWidth="18"
-                            strokeLinejoin="round"
-                            strokeLinecap="round"
-                          />
-                          <line
-                            x1={tk.startLine.p1.x}
-                            y1={tk.startLine.p1.y}
-                            x2={tk.startLine.p2.x}
-                            y2={tk.startLine.p2.y}
-                            stroke="#ef4444"
-                            strokeWidth="22"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </div>
+                        <div
+                          className={`w-full h-9 rounded-lg flex items-center justify-center border ${
+                            isSelected
+                              ? 'bg-slate-950 border-amber-400/50'
+                              : 'bg-slate-900/90 border-slate-800'
+                          }`}
+                        >
+                          <svg viewBox="40 20 720 460" className="w-16 h-8 overflow-visible">
+                            <polygon
+                              points={centerlinePts}
+                              fill="none"
+                              stroke="#0f172a"
+                              strokeWidth="34"
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                            <polygon
+                              points={centerlinePts}
+                              fill="none"
+                              stroke={isSelected ? '#fbbf24' : isRealGp ? '#38bdf8' : '#94a3b8'}
+                              strokeWidth="18"
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                            <line
+                              x1={tk.startLine.p1.x}
+                              y1={tk.startLine.p1.y}
+                              x2={tk.startLine.p2.x}
+                              y2={tk.startLine.p2.y}
+                              stroke="#ef4444"
+                              strokeWidth="22"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </div>
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-white text-xs font-sans truncate">
-                            {tk.name}
-                          </span>
-                          <span className={`text-[10px] font-bold font-mono ${diffText}`}>
-                            {tk.difficulty}
+                        <span className="font-bold text-white text-[11px] font-sans leading-tight line-clamp-2">
+                          {shortName}
+                        </span>
+                        <span className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono font-bold">
+                          <span className={diffText}>{tk.difficulty}</span>
+                          <span className="text-amber-300">
+                            {starIcons(trackStars[tk.id] || 0)}
                           </span>
                           {trackRecords[tk.id] && (
-                            <span className="text-[10px] font-mono font-bold text-cyan-400 tabular-nums">
-                              · {(trackRecords[tk.id] / 1000).toFixed(2)}s
+                            <span className="text-cyan-400 tabular-nums">
+                              {(trackRecords[tk.id] / 1000).toFixed(2)}s
                             </span>
                           )}
-                          <span className="text-[10px] font-mono font-bold text-amber-300">
-                            · {starIcons(trackStars[tk.id] || 0)}
+                        </span>
+                        {isSelected && (
+                          <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-amber-400 border border-amber-300 text-slate-950 flex items-center justify-center">
+                            <Check className="w-3 h-3 stroke-[3]" />
                           </span>
-                        </div>
-                        <p className="text-slate-400 text-[10px] truncate mt-0.5">
-                          {tk.description}
-                        </p>
-                      </div>
-                      <div
-                        className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 border ${
-                          isSelected
-                            ? 'bg-amber-400 border-amber-300 text-slate-950'
-                            : 'border-slate-700 text-transparent'
-                        }`}
-                      >
-                        <Check className="w-3 h-3 stroke-[3]" />
-                      </div>
-                    </button>
-                  );
-                })}
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* 2. COMPACT GAME MODE & LAP COUNT SELECTOR */}
-            <div className="lg:col-span-5 flex flex-col justify-between gap-2.5 bg-slate-900 border border-slate-800 p-3 sm:p-4 rounded-xl shadow-md">
-              <div className="flex flex-col gap-2">
+            {menuStep === 2 && (
+              <div className="bg-slate-900 border border-slate-800 p-3 rounded-xl shadow-md flex flex-col gap-2">
                 <h3 className="font-sans font-bold text-white text-xs sm:text-sm flex items-center gap-1.5 border-b border-slate-800 pb-1.5">
                   <Users className="w-4 h-4 text-amber-400" />
-                  2. Modo de Juego
+                  Paso 2 · Modo de Juego
                 </h3>
 
-                {/* 4-Column Compact Mode Selector Grid (including Cross-Device Online Rooms) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="flex flex-col gap-2">
                   {[
                     {
                       id: 'solo' as const,
-                      title: 'Solo',
-                      sub: 'Contrarreloj',
+                      title: 'Solo · Contrarreloj',
+                      sub: 'Tú contra el crono y tu mejor vuelta',
                       icon: Trophy,
                       accent: 'text-indigo-400'
                     },
                     {
                       id: 'ai' as const,
-                      title: 'Vs IA',
-                      sub: 'Duelo GP',
+                      title: 'Vs IA · Duelo GP',
+                      sub: 'Un rival de IA corre contra tu trazada',
                       icon: Cpu,
                       accent: 'text-cyan-400'
                     },
                     {
                       id: 'multiplayer' as const,
-                      title: '2–4 Local',
-                      sub: 'Por turnos',
+                      title: '2–4 Local · Por turnos',
+                      sub: 'Varios pilotos en este mismo dispositivo',
                       icon: Users,
                       accent: 'text-emerald-400'
                     }
@@ -1149,15 +1189,28 @@ export const GameUI: React.FC<GameUIProps> = ({
                           onSetGameMode(m.id);
                           audio.playBeep(330, 0.08, 'sine');
                         }}
-                        className={`flex flex-col items-center justify-center p-2.5 min-h-[64px] rounded-xl border text-center transition-all cursor-pointer ${
+                        className={`flex items-center gap-3 text-left p-3 min-h-[64px] rounded-xl border transition-all cursor-pointer ${
                           active
                             ? 'bg-slate-800 border-amber-400 shadow-sm'
                             : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        <Icon className={`w-4 h-4 mb-1 ${active ? 'text-amber-400' : m.accent}`} />
-                        <span className="font-bold text-white text-xs whitespace-nowrap">{m.title}</span>
-                        <span className="text-[10px] text-slate-400 whitespace-nowrap">{m.sub}</span>
+                        <Icon
+                          className={`w-6 h-6 shrink-0 ${active ? 'text-amber-400' : m.accent}`}
+                        />
+                        <span className="flex-1 min-w-0">
+                          <span className="block font-bold text-white text-sm">{m.title}</span>
+                          <span className="block text-[11px] text-slate-400">{m.sub}</span>
+                        </span>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border ${
+                            active
+                              ? 'bg-amber-400 border-amber-300 text-slate-950'
+                              : 'border-slate-700 text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </span>
                       </button>
                     );
                   })}
@@ -1169,168 +1222,274 @@ export const GameUI: React.FC<GameUIProps> = ({
                       setOnlineHubTab('multiplayer');
                       setOnlineHubOpen(true);
                     }}
-                    className={`flex flex-col items-center justify-center p-2.5 min-h-[64px] rounded-xl border text-center transition-all cursor-pointer ${
+                    className={`flex items-center gap-3 text-left p-3 min-h-[64px] rounded-xl border transition-all cursor-pointer ${
                       activeOnlineRoom
                         ? 'bg-emerald-500/20 border-emerald-400 shadow-sm'
                         : 'bg-slate-950/50 border-emerald-500/40 hover:border-emerald-400 hover:bg-emerald-500/10'
                     }`}
                   >
-                    <Wifi className="w-4 h-4 mb-1 text-emerald-400" />
-                    <span className="font-bold text-white text-xs whitespace-nowrap">Online</span>
-                    <span className="text-[10px] text-emerald-300 whitespace-nowrap">
-                      {activeOnlineRoom ? `Sala ${activeOnlineRoom.code}` : 'Multidispositivo'}
+                    <Wifi className="w-6 h-6 shrink-0 text-emerald-400" />
+                    <span className="flex-1 min-w-0">
+                      <span className="block font-bold text-white text-sm">
+                        Online · Multidispositivo
+                      </span>
+                      <span className="block text-[11px] text-emerald-300">
+                        {activeOnlineRoom
+                          ? `Sala ${activeOnlineRoom.code} en curso`
+                          : 'Salas con amigos desde otros dispositivos'}
+                      </span>
                     </span>
                   </button>
-                </div>
-              </div>
 
-              {/* Local ghost challenge for the selected track (offline) */}
-              {localGhosts[selectedTrack.id] && (
-                <button
-                  type="button"
-                  onClick={handleStartLocalGhost}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/60 text-violet-200 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
-                  title="Corre contra la trazada de tu mejor vuelta en este circuito, sin conexión"
-                >
-                  👻 Corre contra tu fantasma · {(localGhosts[selectedTrack.id].lapTimeMs / 1000).toFixed(2)}s
-                </button>
-              )}
-
-              {/* 3. COMPACT LAP COUNT SELECTOR */}
-              <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Flag className="w-3.5 h-3.5 text-amber-400" />
-                    3. Vueltas
-                  </span>
-                  <span className="text-[10px] font-mono text-amber-400 font-bold">
-                    {totalLaps === 1 ? 'Sprint 1 Vuelta' : `${totalLaps} Vueltas · Trazadas + DRS`}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { laps: 1, label: '1V', sub: 'Sprint' },
-                    { laps: 2, label: '2V', sub: 'Duelo' },
-                    { laps: 3, label: '3V', sub: 'GP F1' },
-                    { laps: 5, label: '5V', sub: 'Endurance' }
-                  ].map((opt) => (
+                  {/* Local ghost challenge for the selected track (offline) */}
+                  {localGhosts[selectedTrack.id] && (
                     <button
-                      key={opt.laps}
                       type="button"
-                      onClick={() => {
-                        setTotalLaps(opt.laps);
-                        audio.playBeep(360 + opt.laps * 40, 0.06, 'sine');
-                      }}
-                      className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[42px] rounded-lg border text-center transition-all cursor-pointer ${
-                        totalLaps === opt.laps
-                          ? 'bg-amber-400 text-slate-950 border-amber-300 font-extrabold shadow-sm'
-                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
-                      }`}
+                      onClick={handleStartLocalGhost}
+                      className="flex items-center gap-3 text-left p-3 min-h-[56px] rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/60 text-violet-200 font-extrabold text-xs cursor-pointer transition-all"
+                      title="Corre contra la trazada de tu mejor vuelta en este circuito, sin conexión"
                     >
-                      <span className="text-xs font-mono font-bold tabular-nums">{opt.label}</span>
-                      <span
-                        className={`text-[9px] font-mono ${
-                          totalLaps === opt.laps ? 'text-slate-900 font-bold' : 'text-slate-400'
-                        }`}
-                      >
-                        {opt.sub}
+                      <span className="text-xl shrink-0">👻</span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-sm">Corre contra tu fantasma</span>
+                        <span className="block text-[11px] font-bold text-violet-300">
+                          {selectedTrack.name} ·{' '}
+                          {(localGhosts[selectedTrack.id].lapTimeMs / 1000).toFixed(2)}s
+                        </span>
                       </span>
                     </button>
-                  ))}
+                  )}
                 </div>
-              </div>
 
-              {/* 4. ATMOSPHERE, TIME-OF-DAY & WET WEATHER SELECTOR */}
-              <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                    4. Condiciones y Atmósfera 3D
-                  </span>
-                  <span className="text-[10px] font-mono text-cyan-400 font-bold">
-                    {weather === 'rain' ? 'Asfalto Mojado PBR + Spray' : 'Asfalto Seco PBR 60 FPS'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {[
-                    { id: 'day' as const, label: '☀️ Día', sub: 'Sol GP' },
-                    { id: 'sunset' as const, label: '🌅 Ocaso', sub: 'Dorado' },
-                    { id: 'night' as const, label: '🌙 Noche', sub: 'Focos' }
-                  ].map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setLightingPreset(preset.id);
-                        audio.playBeep(420, 0.05, 'sine');
-                      }}
-                      className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[42px] rounded-lg border text-center transition-all cursor-pointer ${
-                        lightingPreset === preset.id
-                          ? 'bg-slate-800 text-amber-300 border-amber-400 font-bold shadow-sm'
-                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <span className="text-[10.5px] font-bold whitespace-nowrap">{preset.label}</span>
-                      <span className="text-[8.5px] font-mono text-slate-400">{preset.sub}</span>
-                    </button>
-                  ))}
-                  {[
-                    { id: 'dry' as const, label: '🛞 Seco', sub: 'Slicks' },
-                    { id: 'rain' as const, label: '🌧️ Lluvia', sub: 'Wet GP' }
-                  ].map((wOpt) => (
-                    <button
-                      key={wOpt.id}
-                      type="button"
-                      onClick={() => {
-                        setWeather(wOpt.id);
-                        audio.playBeep(wOpt.id === 'rain' ? 310 : 490, 0.06, 'sine');
-                      }}
-                      className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[42px] rounded-lg border text-center transition-all cursor-pointer ${
-                        weather === wOpt.id
-                          ? wOpt.id === 'rain'
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400 font-extrabold shadow-sm'
-                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-400 font-extrabold shadow-sm'
-                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <span className="text-[10.5px] font-bold whitespace-nowrap">{wOpt.label}</span>
-                      <span className="text-[8.5px] font-mono text-slate-400">{wOpt.sub}</span>
-                    </button>
-                  ))}
-                </div>
+                {gameMode === 'multiplayer' && (
+                  <div className="flex items-center justify-between bg-slate-950/50 border border-slate-800 rounded-xl px-3 py-2">
+                    <span className="text-xs font-bold text-white">Jugadores locales</span>
+                    <div className="flex gap-1.5">
+                      {[2, 3, 4].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => {
+                            setNumPlayers(num);
+                            audio.playBeep(261.63, 0.05, 'sine');
+                          }}
+                          className={`w-10 h-10 rounded-lg font-mono font-bold text-sm flex items-center justify-center border transition-all cursor-pointer ${
+                            numPlayers === num
+                              ? 'bg-amber-400 text-slate-950 border-amber-400'
+                              : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            {menuStep === 3 && (
+              <div className="flex flex-col gap-2.5">
+                {/* Summary of the full selection */}
+                <div className="bg-slate-900 border border-amber-400/40 rounded-xl px-3 py-2.5 shadow-md flex items-center gap-2.5">
+                  <Flag className="w-4 h-4 text-amber-400 shrink-0" />
+                  <p className="text-xs sm:text-sm text-slate-200 min-w-0">
+                    <span className="font-extrabold text-white">{selectedTrack.name}</span>
+                    {' · '}
+                    {gameMode === 'solo'
+                      ? 'Contrarreloj'
+                      : gameMode === 'ai'
+                        ? 'Vs IA'
+                        : `${numPlayers} Local`}
+                    {' · '}
+                    {totalLaps === 1 ? '1 vuelta' : `${totalLaps} vueltas`}
+                    {' · '}
+                    {lightingPreset === 'day'
+                      ? '☀️ Día'
+                      : lightingPreset === 'sunset'
+                        ? '🌅 Atardecer'
+                        : '🌙 Noche'}
+                    {' · '}
+                    {weather === 'rain' ? '🌧️ Lluvia' : '🛞 Seco'}
+                  </p>
+                </div>
+
+                {/* Lap count */}
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5 shadow-md">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Flag className="w-3.5 h-3.5 text-amber-400" />
+                      Vueltas
+                    </span>
+                    <span className="text-[10px] font-mono text-amber-400 font-bold">
+                      {totalLaps === 1 ? 'Sprint 1 Vuelta' : `${totalLaps} Vueltas · Trazadas + DRS`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { laps: 1, label: '1V', sub: 'Sprint' },
+                      { laps: 2, label: '2V', sub: 'Duelo' },
+                      { laps: 3, label: '3V', sub: 'GP F1' },
+                      { laps: 5, label: '5V', sub: 'Endurance' }
+                    ].map((opt) => (
+                      <button
+                        key={opt.laps}
+                        type="button"
+                        onClick={() => {
+                          setTotalLaps(opt.laps);
+                          audio.playBeep(360 + opt.laps * 40, 0.06, 'sine');
+                        }}
+                        className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[44px] rounded-lg border text-center transition-all cursor-pointer ${
+                          totalLaps === opt.laps
+                            ? 'bg-amber-400 text-slate-950 border-amber-300 font-extrabold shadow-sm'
+                            : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="text-xs font-mono font-bold tabular-nums">{opt.label}</span>
+                        <span
+                          className={`text-[9px] font-mono ${
+                            totalLaps === opt.laps ? 'text-slate-900 font-bold' : 'text-slate-400'
+                          }`}
+                        >
+                          {opt.sub}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Atmosphere: time of day & weather */}
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5 shadow-md">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                      Condiciones y Atmósfera 3D
+                    </span>
+                    <span className="text-[10px] font-mono text-cyan-400 font-bold">
+                      {weather === 'rain' ? 'Asfalto Mojado PBR + Spray' : 'Asfalto Seco PBR 60 FPS'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[
+                      { id: 'day' as const, label: '☀️ Día', sub: 'Sol GP' },
+                      { id: 'sunset' as const, label: '🌅 Ocaso', sub: 'Dorado' },
+                      { id: 'night' as const, label: '🌙 Noche', sub: 'Focos' }
+                    ].map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setLightingPreset(preset.id);
+                          audio.playBeep(420, 0.05, 'sine');
+                        }}
+                        className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[44px] rounded-lg border text-center transition-all cursor-pointer ${
+                          lightingPreset === preset.id
+                            ? 'bg-slate-800 text-amber-300 border-amber-400 font-bold shadow-sm'
+                            : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="text-[10.5px] font-bold whitespace-nowrap">{preset.label}</span>
+                        <span className="text-[8.5px] font-mono text-slate-400">{preset.sub}</span>
+                      </button>
+                    ))}
+                    {[
+                      { id: 'dry' as const, label: '🛞 Seco', sub: 'Slicks' },
+                      { id: 'rain' as const, label: '🌧️ Lluvia', sub: 'Wet GP' }
+                    ].map((wOpt) => (
+                      <button
+                        key={wOpt.id}
+                        type="button"
+                        onClick={() => {
+                          setWeather(wOpt.id);
+                          audio.playBeep(wOpt.id === 'rain' ? 310 : 490, 0.06, 'sine');
+                        }}
+                        className={`flex flex-col items-center justify-center py-1.5 px-1 min-h-[44px] rounded-lg border text-center transition-all cursor-pointer ${
+                          weather === wOpt.id
+                            ? wOpt.id === 'rain'
+                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400 font-extrabold shadow-sm'
+                              : 'bg-emerald-500/20 text-emerald-300 border-emerald-400 font-extrabold shadow-sm'
+                            : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="text-[10.5px] font-bold whitespace-nowrap">{wOpt.label}</span>
+                        <span className="text-[8.5px] font-mono text-slate-400">{wOpt.sub}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    audio.playBeep(440, 0.1, 'sine');
+                    onRestart(); // Open Pilot & Car customization screen
+                  }}
+                  className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 active:scale-[0.99] text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Car className="w-4 h-4 text-amber-400" />
+                  <span>Pilotos y Coches — nombre, color y chasis</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* STICKY BOTTOM CTA BAR — ALWAYS VISIBLE WITHOUT SCROLLING */}
-          <div className="sticky bottom-2 z-30 bg-slate-900/95 border border-slate-800 p-2.5 sm:p-3 rounded-xl shadow-2xl flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                audio.playBeep(440, 0.1, 'sine');
-                onRestart(); // Open Pilot & Car customization screen
-              }}
-              className="min-h-[46px] px-3.5 sm:px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 active:scale-[0.98] text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <Car className="w-4 h-4 text-amber-400" />
-              <span>Pilotos y Coches</span>
-            </button>
+          {/* Bottom step navigation — sibling of the scroller, always visible */}
+          <div className="bg-slate-900/95 border border-slate-800 p-2.5 rounded-xl shadow-2xl flex items-center gap-2 shrink-0">
+            {menuStep === 1 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  audio.playBeep(440, 0.1, 'sine');
+                  onRestart(); // Open Pilot & Car customization screen
+                }}
+                className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 active:scale-[0.98] text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Car className="w-4 h-4 text-amber-400" />
+                <span>Pilotos y Coches</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuStep((s) => (s === 3 ? 2 : 1));
+                  audio.playBeep(300, 0.06, 'sine');
+                }}
+                className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 active:scale-[0.98] text-slate-100 font-bold text-xs flex items-center justify-center gap-1 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Atrás</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={handleStartSetup}
-              className="flex-1 min-h-[46px] flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-xs sm:text-sm cursor-pointer whitespace-nowrap"
-            >
-              <span>¡JUGAR AHORA!</span>
-              <Play className="w-4 h-4 fill-slate-950" />
-            </button>
+            {menuStep < 3 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuStep((s) => (s === 1 ? 2 : 3));
+                  audio.playBeep(380, 0.06, 'sine');
+                }}
+                className="flex-1 min-h-[48px] flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap"
+              >
+                <span>Siguiente</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStartSetup}
+                className="flex-1 min-h-[48px] flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap"
+              >
+                <span>¡A CORRER!</span>
+                <Play className="w-4 h-4 fill-slate-950" />
+              </button>
+            )}
           </div>
         </div>
       )}
-
       {/* PHASE 2: COMPACT CAR SELECTION & PLAYER REGISTRATION WITH STICKY PLAY BUTTON */}
       {phase === 'car_selection' && (
-        <div className="flex flex-col gap-2.5 sm:gap-3 animate-fadeIn">
+        <div className="flex flex-col gap-2.5 sm:gap-3 flex-1 min-h-0 animate-fadeIn">
+          <div className="scroll-touch flex-1 min-h-0">
           <div className="flex flex-col gap-3 bg-slate-900 border border-slate-800 p-3 sm:p-4 rounded-xl shadow-md">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div className="flex items-center gap-2">
@@ -1590,8 +1749,10 @@ export const GameUI: React.FC<GameUIProps> = ({
             </div>
           </div>
 
-          {/* STICKY BOTTOM BAR FOR CAR SELECTION — ALWAYS REACHABLE */}
-          <div className="sticky bottom-2 z-30 bg-slate-900/95 border border-slate-800 p-2.5 sm:p-3 rounded-xl shadow-2xl flex items-center gap-2 sm:gap-3">
+          </div>
+
+          {/* BOTTOM BAR FOR CAR SELECTION — sibling of the scroller, always reachable */}
+          <div className="bg-slate-900/95 border border-slate-800 p-2.5 sm:p-3 rounded-xl shadow-2xl flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => onRestart()}
