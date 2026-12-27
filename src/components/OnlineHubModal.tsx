@@ -221,7 +221,7 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
             </div>
             <div>
               <h2 className="text-white font-extrabold text-sm sm:text-base tracking-tight flex items-center gap-2">
-                <span>FIA WORLD & REGIONAL NETWORK</span>
+                <span>RED MUNDIAL Y REGIONAL</span>
                 <span
                   className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md border ${
                     wsConnected
@@ -534,7 +534,7 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                                 audio.playBeep(580, 0.08, 'triangle');
                                 onStartGhostChallenge(entry, targetTrack);
                               }}
-                              className="px-2 py-1 rounded-lg bg-gradient-to-r from-amber-400 to-rose-500 hover:from-amber-300 hover:to-rose-400 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 cursor-pointer shadow-sm"
+                              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-400 to-rose-500 hover:from-amber-300 hover:to-rose-400 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 cursor-pointer shadow-sm"
                               title={`Retar el récord de ${entry.driverName}`}
                             >
                               <Swords className="w-3 h-3" />
