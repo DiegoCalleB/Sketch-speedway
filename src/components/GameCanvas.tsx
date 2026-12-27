@@ -30,6 +30,7 @@ import {
 import { stepVehiclePhysics, resolveCarCollisions } from '../utils/vehiclePhysics';
 import { useGameStore } from '../store/gameStore';
 import { tutorialSeen, markTutorialSeen } from '../utils/progress';
+import { canOfferSameLineRematch } from '../utils/rematch';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -2741,6 +2742,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               >
                 <Play className="w-4 h-4 fill-slate-950" /> Seguir corriendo
               </button>
+              {canOfferSameLineRematch({
+                players,
+                totalLaps: useGameStore.getState().totalLaps,
+                isReplaying
+              }) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    isRacePausedRef.current = false;
+                    setIsRacePaused(false);
+                    useGameStore.getState().restartWithSameLine();
+                  }}
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" /> Reiniciar con la misma trazada
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
