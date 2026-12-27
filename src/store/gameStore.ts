@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceResultItem, PlayerTelemetry, LightingPreset, WeatherCondition } from '../types';
 import { TRACKS } from '../utils/tracks';
-import { loadLastTrackId, loadSetup, resolveInitialTrackId } from '../utils/progress';
+import { loadLastTrackId, loadSetup } from '../utils/progress';
+import { loadPlayerHistory, resolveBootConfig } from '../utils/firstRun';
 import {
   applyRaceLine,
   canOfferSameLineRematch,
@@ -116,27 +117,27 @@ interface GameState {
   goToMenu: () => void;
 }
 
-/** First ever run lands on Óvalo (tutorial); after that, resume the last
- *  track actually played so the game doesn't always open on the same one. */
-function initialTrack(): Track {
-  const initialId = resolveInitialTrackId(
-    loadLastTrackId(),
-    TRACKS.map((t) => t.id)
-  );
-  return TRACKS.find((t) => t.id === initialId) || TRACKS[0];
-}
-
-// Resume the last configuration the player actually used (mode, laps,
-// light, weather) — persisted by GameUI under drawrace_f1_setup_v1.
+// Boot configuration (Fase 2 — primera partida guiada): a first-ever player
+// (no saved setup, no records/stars, tutorial not seen) starts with the
+// novice defaults — solo, 1 lap, Óvalo. Everyone else resumes the last
+// configuration they actually used (mode, laps, light, weather), persisted
+// by GameUI under drawrace_f1_setup_v1, and the last track played. A
+// veteran's saved setup is never overridden.
 const savedSetup = loadSetup();
+const bootConfig = resolveBootConfig(
+  loadPlayerHistory(),
+  savedSetup,
+  loadLastTrackId(),
+  TRACKS.map((t) => t.id)
+);
 
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
-  selectedTrack: initialTrack(),
-  gameMode: savedSetup.gameMode ?? 'ai',
-  totalLaps: savedSetup.totalLaps ?? 3,
-  lightingPreset: savedSetup.lightingPreset ?? 'day',
-  weather: savedSetup.weather ?? 'dry',
+  selectedTrack: TRACKS.find((t) => t.id === bootConfig.trackId) || TRACKS[0],
+  gameMode: bootConfig.gameMode,
+  totalLaps: bootConfig.totalLaps,
+  lightingPreset: bootConfig.lightingPreset,
+  weather: bootConfig.weather,
   players: [],
   activePlayerIndex: 0,
   raceResults: null,
