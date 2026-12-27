@@ -26,6 +26,9 @@ import {
   starIcons,
   loadGhosts,
   saveGhost,
+  loadRecords,
+  saveRecords,
+  recordIfBetter,
   type LocalGhost
 } from '../utils/progress';
 import {
@@ -154,14 +157,7 @@ export const GameUI: React.FC<GameUIProps> = ({
   const [activeOnlineRoom, setActiveOnlineRoom] = useState<OnlineRoomState | null>(null);
 
   // Official Track Records (best single lap time in ms per trackId, persisted in localStorage)
-  const [trackRecords, setTrackRecords] = useState<Record<string, number>>(() => {
-    try {
-      const saved = localStorage.getItem('drawrace_f1_records_v1');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [trackRecords, setTrackRecords] = useState<Record<string, number>>(() => loadRecords());
   const [newRecordPlayerId, setNewRecordPlayerId] = useState<string | null>(null);
 
   // Local progression: stars per track (medals, never locks) + local ghost rivals
@@ -225,15 +221,11 @@ export const GameUI: React.FC<GameUIProps> = ({
         );
         const bestHumanLap = bestHuman.bestLap || bestHuman.time;
         const prevBest = trackRecords[selectedTrack.id];
-        if (!prevBest || bestHumanLap < prevBest) {
-          const updated = { ...trackRecords, [selectedTrack.id]: bestHumanLap };
-          setTrackRecords(updated);
+        const recordResult = recordIfBetter(trackRecords, selectedTrack.id, bestHumanLap);
+        if (recordResult.isRecord) {
+          setTrackRecords(recordResult.records);
           setNewRecordPlayerId(bestHuman.playerId);
-          try {
-            localStorage.setItem('drawrace_f1_records_v1', JSON.stringify(updated));
-          } catch {
-            // ignore storage errors
-          }
+          saveRecords(recordResult.records);
         } else {
           setNewRecordPlayerId(null);
         }
