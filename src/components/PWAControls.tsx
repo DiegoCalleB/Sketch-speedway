@@ -20,7 +20,7 @@ export const PWAInstallButton: React.FC = () => {
         title="Instalar Draw Race en tu dispositivo"
       >
         <Download className="w-4 h-4 shrink-0" />
-        <span className="text-[11px] sm:text-xs font-mono font-extrabold whitespace-nowrap">INSTALAR APP</span>
+        <span className="hidden sm:inline text-[11px] sm:text-xs font-mono font-extrabold whitespace-nowrap">INSTALAR APP</span>
       </button>
     );
   }
@@ -35,7 +35,7 @@ export const PWAInstallButton: React.FC = () => {
           title="Añadir Draw Race a tu pantalla de inicio"
         >
           <Smartphone className="w-4 h-4 shrink-0" />
-          <span className="text-[11px] sm:text-xs font-mono font-bold whitespace-nowrap">
+          <span className="hidden sm:inline text-[11px] sm:text-xs font-mono font-bold whitespace-nowrap">
             {isIOS ? 'AÑADIR A IPHONE' : 'INSTALAR APP'}
           </span>
         </button>

@@ -37,6 +37,20 @@
     animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
+  /* Internal touch scroller for the menu wizard / car setup.
+     The menu used to rely on html/body document scroll, which proved
+     unreliable in embedded mobile webviews (Diego, 2026-12-27: he could
+     not scroll down to "Modo de Juego" at all). Each menu view now owns
+     a real overflow container with explicit vertical panning. */
+  .scroll-touch {
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
   .pt-safe {
     padding-top: max(0.5rem, env(safe-area-inset-top));
   }

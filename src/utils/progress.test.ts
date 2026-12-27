@@ -1,17 +1,20 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   RECORDS_KEY,
+  SETUP_KEY,
   STARS_KEY,
   TRACK_UNLOCK_STARS,
   computeStars,
   isTrackUnlocked,
   loadLastTrackId,
   loadRecords,
+  loadSetup,
   loadStars,
   recordIfBetter,
   resolveInitialTrackId,
   saveLastTrackId,
   saveRecords,
+  saveSetup,
   saveStars,
   starIcons,
   starsRequired,
@@ -209,5 +212,57 @@ describe('track records', () => {
     const { records } = recordIfBetter(loadRecords(), 'jarama', 61_250);
     saveRecords(records);
     expect(loadRecords()).toEqual({ jarama: 61_250 });
+  });
+});
+
+// --- Saved race setup (ported from the menu-wizard PR's standalone asserts) --
+// The wizard and «¡JUGAR YA!» resume the last used configuration from
+// drawrace_f1_setup_v1; a corrupt or out-of-range blob must never break boot.
+
+describe('saved race setup', () => {
+  it('empty storage yields no overrides', () => {
+    const setup = loadSetup();
+    expect(setup.gameMode).toBeUndefined();
+    expect(setup.totalLaps).toBeUndefined();
+    expect(setup.numPlayers).toBeUndefined();
+  });
+
+  it('round-trips a full setup through localStorage', () => {
+    saveSetup({
+      gameMode: 'multiplayer',
+      totalLaps: 5,
+      lightingPreset: 'night',
+      weather: 'rain',
+      numPlayers: 4,
+      aiArchetype: 'aggressive'
+    });
+    const loaded = loadSetup();
+    expect(loaded.gameMode).toBe('multiplayer');
+    expect(loaded.totalLaps).toBe(5);
+    expect(loaded.lightingPreset).toBe('night');
+    expect(loaded.weather).toBe('rain');
+    expect(loaded.numPlayers).toBe(4);
+    expect(loaded.aiArchetype).toBe('aggressive');
+    expect(localStorage.getItem(SETUP_KEY)).toContain('multiplayer');
+  });
+
+  it('drops every invalid field instead of trusting the blob', () => {
+    localStorage.setItem(
+      SETUP_KEY,
+      JSON.stringify({
+        gameMode: 'online', // not a local mode
+        totalLaps: 99, // out of range
+        lightingPreset: 'dawn', // unknown preset
+        weather: 'snow', // unknown weather
+        numPlayers: 9, // out of range
+        aiArchetype: 'kamikaze' // unknown archetype
+      })
+    );
+    expect(loadSetup()).toEqual({});
+  });
+
+  it('corrupt stored JSON loads as no setup instead of throwing', () => {
+    localStorage.setItem(SETUP_KEY, '{not json');
+    expect(loadSetup()).toEqual({});
   });
 });

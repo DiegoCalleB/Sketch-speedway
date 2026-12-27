@@ -1,4 +1,4 @@
-import type { CarType, Point } from '../types';
+import type { AIArchetype, CarType, LightingPreset, Point, WeatherCondition } from '../types';
 
 // ---------------------------------------------------------------------------
 // Local progression for Draw Race (solo-first): stars per track (medals,
@@ -71,6 +71,66 @@ export function loadLastTrackId(): string | null {
 export function saveLastTrackId(trackId: string): void {
   try {
     localStorage.setItem(LAST_TRACK_KEY, trackId);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// --- Last used race setup (mode / laps / light / weather / players) ---------
+// Same pattern as the last-track memory: the wizard and «¡JUGAR YA!» resume
+// the configuration the player actually used last time instead of factory
+// defaults. Written by GameUI whenever a value changes; read by the store
+// at boot and by GameUI for the local-only fields (numPlayers, AI style).
+
+export const SETUP_KEY = 'drawrace_f1_setup_v1';
+
+export interface SavedSetup {
+  gameMode?: 'solo' | 'ai' | 'multiplayer';
+  totalLaps?: number;
+  lightingPreset?: LightingPreset;
+  weather?: WeatherCondition;
+  numPlayers?: number;
+  aiArchetype?: AIArchetype;
+}
+
+export function loadSetup(): SavedSetup {
+  try {
+    const saved = localStorage.getItem(SETUP_KEY);
+    if (!saved) return {};
+    const parsed = JSON.parse(saved) as SavedSetup;
+    // Validate defensively — a corrupt blob must never break the boot.
+    const out: SavedSetup = {};
+    if (parsed.gameMode === 'solo' || parsed.gameMode === 'ai' || parsed.gameMode === 'multiplayer') {
+      out.gameMode = parsed.gameMode;
+    }
+    if (typeof parsed.totalLaps === 'number' && parsed.totalLaps >= 1 && parsed.totalLaps <= 10) {
+      out.totalLaps = Math.round(parsed.totalLaps);
+    }
+    if (parsed.lightingPreset === 'day' || parsed.lightingPreset === 'sunset' || parsed.lightingPreset === 'night') {
+      out.lightingPreset = parsed.lightingPreset;
+    }
+    if (parsed.weather === 'dry' || parsed.weather === 'rain') {
+      out.weather = parsed.weather;
+    }
+    if (typeof parsed.numPlayers === 'number' && parsed.numPlayers >= 2 && parsed.numPlayers <= 4) {
+      out.numPlayers = Math.round(parsed.numPlayers);
+    }
+    if (
+      parsed.aiArchetype === 'apex_master' ||
+      parsed.aiArchetype === 'aggressive' ||
+      parsed.aiArchetype === 'defensive'
+    ) {
+      out.aiArchetype = parsed.aiArchetype;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSetup(setup: SavedSetup): void {
+  try {
+    localStorage.setItem(SETUP_KEY, JSON.stringify(setup));
   } catch {
     // ignore storage errors
   }
