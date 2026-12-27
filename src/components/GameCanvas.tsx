@@ -43,6 +43,7 @@ import {
   strokeFailureMessage,
   type StrokeFailureKind
 } from '../utils/forgivingDraw';
+import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -62,7 +63,20 @@ import {
   Smartphone,
   AlertTriangle,
   Sparkles,
-  Home
+  Home,
+  Zap,
+  Rocket,
+  Lightbulb,
+  Sun,
+  Sunset,
+  Moon,
+  CloudRain,
+  CloudOff,
+  Bell,
+  BatteryCharging,
+  Wrench,
+  LifeBuoy,
+  Scale
 } from 'lucide-react';
 
 import { CanvasErrorBoundary } from './CanvasErrorBoundary';
@@ -283,7 +297,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const setTotalLaps = useGameStore((s) => s.setTotalLaps);
   const [paceMode, setPaceMode] = useState<PaceStrategyMode>('balanced');
   const paceModeRef = useRef<PaceStrategyMode>('balanced');
-  const [lapBannerText, setLapBannerText] = useState<string | null>(null);
+  const [lapBannerText, setLapBannerText] = useState<{ kind: 'final' | 'lap'; text: string } | null>(null);
   const lapBannerTimerRef = useRef<any>(null);
 
   // Adaptive 60 FPS Quality Governor refs & state (Mobile & Desktop)
@@ -542,25 +556,41 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
   };
 
+  // Mensajes tácticos en vivo: icono Lucide + texto (Fase 5, sin emoji como icono)
   const getLiveTacticalMessage = (
     status: SegmentSafetyInfo['status'],
     speed: number,
     maxSafe: number | null
-  ) => {
+  ): { icon: 'danger' | 'drift' | 'rocket' | 'idea' | 'ok'; text: string } => {
     const kmh = Math.round(speed * F1_KMH_FACTOR);
     const limitKmh = maxSafe ? Math.round(maxSafe * F1_KMH_FACTOR) : 315;
     switch (status) {
       case 'danger_overspeed':
-        return `⚠️ ¡EXCESO EN CURVA! (${kmh} > Máx ${limitKmh} km/h) · Penaliza`;
+        return { icon: 'danger', text: `¡EXCESO EN CURVA! (${kmh} > Máx ${limitKmh} km/h) · Penaliza` };
       case 'warning_drift':
-        return `⚡ CURVA AL LÍMITE (${kmh} / ${limitKmh} km/h) · Derrape`;
+        return { icon: 'drift', text: `CURVA AL LÍMITE (${kmh} / ${limitKmh} km/h) · Derrape` };
       case 'optimal_straight':
-        return `🚀 ¡RECTA A FONDO! (${kmh} km/h)`;
+        return { icon: 'rocket', text: `¡RECTA A FONDO! (${kmh} km/h)` };
       case 'slow_straight':
-        return `💡 RECTA: ¡TRAZA MÁS RÁPIDO! (${kmh} km/h)`;
+        return { icon: 'idea', text: `RECTA: ¡TRAZA MÁS RÁPIDO! (${kmh} km/h)` };
       case 'safe_corner':
       default:
-        return `✅ CURVA CONTROLADA (${kmh} / Máx ${limitKmh} km/h)`;
+        return { icon: 'ok', text: `CURVA CONTROLADA (${kmh} / Máx ${limitKmh} km/h)` };
+    }
+  };
+
+  const TacticalIcon = ({ icon, className }: { icon: string; className?: string }) => {
+    switch (icon) {
+      case 'danger':
+        return <AlertTriangle className={className} />;
+      case 'drift':
+        return <Zap className={className} />;
+      case 'rocket':
+        return <Rocket className={className} />;
+      case 'idea':
+        return <Lightbulb className={className} />;
+      default:
+        return <CheckCircle2 className={className} />;
     }
   };
 
@@ -1294,8 +1324,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             const splitStr = `${(completedLapMs / 1000).toFixed(2)}s`;
             setLapBannerText(
               isFinalLap
-                ? `🔔 ¡ÚLTIMA VUELTA! (V${car.lap}/${activeTotalLaps}) · V${finishedLapNum}: ${splitStr}`
-                : `🏁 VUELTA ${finishedLapNum}: ${splitStr} · VUELTA ${car.lap} / ${activeTotalLaps}`
+                ? { kind: 'final', text: `¡ÚLTIMA VUELTA! (V${car.lap}/${activeTotalLaps}) · V${finishedLapNum}: ${splitStr}` }
+                : { kind: 'lap', text: `VUELTA ${finishedLapNum}: ${splitStr} · VUELTA ${car.lap} / ${activeTotalLaps}` }
             );
             if (lapBannerTimerRef.current) clearTimeout(lapBannerTimerRef.current);
             lapBannerTimerRef.current = setTimeout(() => setLapBannerText(null), 2600);
@@ -2156,10 +2186,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 px-2.5 py-1.5 min-h-[34px] rounded-lg shadow-lg flex items-center gap-1 transition-all cursor-pointer text-[10px] sm:text-xs font-mono font-extrabold"
                     title={`Cargar Vuelta Perfecta para la Vuelta ${activeDrawingLapNumber}`}
                   >
-                    <span className="hidden sm:inline">
-                      ⚡ USAR PRO (V{activeDrawingLapNumber}/{totalLaps})
+                    <span className="hidden sm:inline-flex items-center gap-1">
+                      <Zap className="w-3.5 h-3.5" /> USAR PRO (V{activeDrawingLapNumber}/{totalLaps})
                     </span>
-                    <span className="sm:hidden">⚡ PRO V{activeDrawingLapNumber}</span>
+                    <span className="sm:hidden inline-flex items-center gap-1"><Zap className="w-3.5 h-3.5" /> PRO V{activeDrawingLapNumber}</span>
                   </button>
                 )}
               </>
@@ -2226,16 +2256,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               title="Cambiar hora del día (Día Real GP / Tarde Dorada / Noche Focos GP)"
             >
               {lightingPreset === 'day' ? (
-                <span className="text-emerald-300">
-                  ☀️ <span className="hidden sm:inline">DÍA GP</span>
+                <span className="text-emerald-300 flex items-center gap-1">
+                  <Sun className="w-3.5 h-3.5" /> <span className="hidden sm:inline">DÍA GP</span>
                 </span>
               ) : lightingPreset === 'sunset' ? (
-                <span className="text-amber-300">
-                  🌅 <span className="hidden sm:inline">OCASO</span>
+                <span className="text-amber-300 flex items-center gap-1">
+                  <Sunset className="w-3.5 h-3.5" /> <span className="hidden sm:inline">OCASO</span>
                 </span>
               ) : (
-                <span className="text-cyan-300">
-                  🌃 <span className="hidden sm:inline">NOCHE</span>
+                <span className="text-cyan-300 flex items-center gap-1">
+                  <Moon className="w-3.5 h-3.5" /> <span className="hidden sm:inline">NOCHE</span>
                 </span>
               )}
             </button>
@@ -2255,12 +2285,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               title="Alternar meteorología 3D en tiempo real (Asfalto Seco PBR / Lluvia GP con charcos y spray)"
             >
               {weather === 'rain' ? (
-                <span>
-                  🌧️ <span className="hidden sm:inline">LLUVIA GP</span>
+                <span className="flex items-center gap-1">
+                  <CloudRain className="w-3.5 h-3.5" /> <span className="hidden sm:inline">LLUVIA GP</span>
                 </span>
               ) : (
-                <span>
-                  🛞 <span className="hidden sm:inline">SECO</span>
+                <span className="flex items-center gap-1">
+                  <CloudOff className="w-3.5 h-3.5" /> <span className="hidden sm:inline">SECO</span>
                 </span>
               )}
             </button>
@@ -2341,13 +2371,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
           {/* Top-right Interactive Live Racing Leaderboard HUD — NEVER overlaps left buttons! */}
           {phase === 'racing' && !countdownValue && (
-            <div className="pointer-events-auto bg-slate-950/90 border border-slate-800 rounded-xl p-1.5 sm:p-2 shadow-xl w-[156px] sm:w-auto sm:min-w-[195px] sm:max-w-[245px] shrink-0">
-              <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-slate-800 text-[9px] sm:text-[10px] font-mono text-slate-400 uppercase tracking-wider">
+            <div className="pointer-events-auto bg-slate-950/90 border border-slate-800 rounded-xl p-2 shadow-xl w-[54vw] max-w-[208px] sm:w-auto sm:min-w-[195px] sm:max-w-[245px] shrink-0">
+              <div className="flex items-center justify-between gap-1 pb-1 mb-1 border-b border-slate-800 text-[11px] sm:text-xs font-mono text-slate-300 uppercase tracking-wider">
                 <span className="flex items-center gap-1 font-bold text-amber-300">
                   <Trophy className="w-3 h-3 text-amber-400 shrink-0" />
                   V{Math.min(totalLaps, activeCarObj?.lap || 1)}/{totalLaps}
                 </span>
-                <span className="text-[8.5px] sm:text-[9px] text-slate-500">Tocar = Seguir</span>
+                <span className="text-[10px] sm:text-[11px] text-slate-400 normal-case tracking-normal">Toca para seguir</span>
               </div>
               <div className="space-y-0.5 sm:space-y-1">
                 {[...activeCars]
@@ -2375,7 +2405,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                           haptics.lightTap();
                           setFocusedPlayerId(car.playerId);
                         }}
-                        className={`w-full flex items-center justify-between gap-1 sm:gap-2 px-1 sm:px-1.5 py-1 rounded-md text-[10px] sm:text-xs font-mono transition-colors cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-1 sm:gap-2 px-1 sm:px-1.5 py-1 rounded-md text-[11px] sm:text-xs font-mono transition-colors cursor-pointer ${
                           isFocused
                             ? 'bg-slate-800/90 ring-1 ring-cyan-500/50'
                             : 'hover:bg-slate-900/80'
@@ -2383,7 +2413,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                       >
                         <div className="flex items-center gap-1 min-w-0">
                           <span
-                            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded text-[9px] sm:text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                            className={`w-4 h-4 sm:w-4 sm:h-4 rounded text-[10px] sm:text-[11px] font-bold flex items-center justify-center shrink-0 ${
                               rank === 0
                                 ? 'bg-amber-400 text-slate-950'
                                 : rank === 1
@@ -2397,14 +2427,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                             className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: pColor }}
                           />
-                          <span className="text-white font-medium truncate text-[10px] sm:text-[11px]">
+                          <span className="text-white font-medium truncate text-[11px] sm:text-xs">
                             {p?.name || 'Piloto'}
                           </span>
                         </div>
-                        <span className="text-[9.5px] sm:text-[10px] font-bold shrink-0 tabular-nums">
+                        <span className="text-[11px] sm:text-xs font-bold shrink-0 tabular-nums">
                           {car.finished ? (
                             <span className="text-emerald-400 flex items-center gap-0.5">
-                              <CheckCircle2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                              <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                               {((car.timeFinished || 0) / 1000).toFixed(1)}s
                             </span>
                           ) : car.disqualified ? (
@@ -2763,8 +2793,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         {/* Live Lap Split Notification Banner at Top Center during Multi-Lap Races */}
         {phase === 'racing' && !countdownValue && lapBannerText && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
-            <div className="bg-slate-950/95 border border-amber-400/60 text-amber-300 font-mono font-extrabold text-[11px] sm:text-sm px-3.5 py-1.5 rounded-xl shadow-2xl whitespace-nowrap">
-              {lapBannerText}
+            <div className="bg-slate-950/95 border border-amber-400/60 text-amber-300 font-mono font-extrabold text-xs sm:text-sm px-3.5 py-1.5 rounded-xl shadow-2xl whitespace-nowrap flex items-center gap-1.5">
+              {lapBannerText.kind === 'final' ? (
+                <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              ) : (
+                <Flag className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              )}
+              {lapBannerText.text}
             </div>
           </div>
         )}
@@ -2773,11 +2808,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         {phase === 'racing' && isRacePaused && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px]">
             <div className="flex flex-col items-center gap-3 bg-slate-900 border border-slate-700 rounded-2xl px-6 py-5 shadow-2xl">
-              <span className="text-white font-black text-lg tracking-wide">⏸ PAUSA</span>
+              <span className="text-white font-black text-lg tracking-wide flex items-center gap-2"><Pause className="w-5 h-5" /> PAUSA</span>
               <button
                 type="button"
                 onClick={toggleRacePause}
-                className="min-h-[48px] px-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center gap-2 cursor-pointer"
+                className={`min-h-[48px] px-6 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-sm flex items-center gap-2 cursor-pointer`}
               >
                 <Play className="w-4 h-4 fill-slate-950" /> Seguir corriendo
               </button>
@@ -3493,7 +3528,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     useGameStore.getState().setPhase('racing');
                   }
                 }}
-                className="w-full sm:w-auto flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 min-h-[44px] rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap"
+                className={`w-full sm:w-auto flex-1 flex items-center justify-center gap-2 ${PRIMARY_CTA_CLASS} font-extrabold py-2.5 px-5 min-h-[44px] rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap`}
               >
                 <Play className="w-4 h-4 fill-slate-950" />
                 ¡COMENZAR LA CARRERA!
@@ -3597,10 +3632,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           {phase === 'drawing' ? (
             hasDrawnPoints && activeSpeed !== null ? (
               <span
-                className="text-[11px] sm:text-xs font-extrabold font-mono transition-colors truncate"
+                className="flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold font-mono transition-colors truncate"
                 style={{ color: getSegmentSafetyColor(activeSafetyStatus) }}
               >
-                {getLiveTacticalMessage(activeSafetyStatus, activeSpeed, activeMaxSafeSpeed)}
+                {(() => {
+                  const msg = getLiveTacticalMessage(activeSafetyStatus, activeSpeed, activeMaxSafeSpeed);
+                  return (
+                    <>
+                      <TacticalIcon icon={msg.icon} className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{msg.text}</span>
+                    </>
+                  );
+                })()}
               </span>
             ) : isDrawingBlockedByReady ? (
               <span className="text-[11px] text-emerald-400 font-bold">
@@ -3650,31 +3693,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               <span className="bg-slate-950 border border-amber-500/40 text-amber-400 font-black px-1.5 py-0.5 rounded text-[11px]">
                 {focusedGear}ª
               </span>
-              <span className="bg-slate-950 border border-slate-800 text-slate-300 font-bold px-1.5 py-0.5 rounded text-[10px]">
+              <span className="bg-slate-950 border border-slate-800 text-slate-300 font-bold px-1.5 py-0.5 rounded text-[11px]">
                 V{Math.min(totalLaps, activeCarObj?.lap || 1)}/{totalLaps}
               </span>
               <span
-                className="bg-slate-950 border border-slate-800 text-emerald-400 font-bold px-1.5 py-0.5 rounded text-[10px] hidden sm:inline"
+                className="bg-slate-950 border border-slate-800 text-emerald-400 font-bold px-1.5 py-0.5 rounded text-[11px] hidden sm:inline"
                 title="Salud y agarre de los neumáticos Pirelli"
               >
-                🛞 {Math.round(activeCarObj?.tireHealth ?? 100)}%
+                <LifeBuoy className="w-3 h-3 inline -mt-0.5" /> {Math.round(activeCarObj?.tireHealth ?? 100)}%
               </span>
               <span
-                className="bg-slate-950 border border-slate-800 text-cyan-300 font-bold px-1.5 py-0.5 rounded text-[10px] hidden sm:inline"
+                className="bg-slate-950 border border-slate-800 text-cyan-300 font-bold px-1.5 py-0.5 rounded text-[11px] hidden sm:inline"
                 title="Batería Híbrida ERS MGU-K"
               >
-                🔋 {Math.round(activeCarObj?.ersBattery ?? 100)}%
+                <BatteryCharging className="w-3 h-3 inline -mt-0.5" /> {Math.round(activeCarObj?.ersBattery ?? 100)}%
               </span>
               {(activeCarObj?.chassisHealth ?? 100) < 99 && (
                 <span
-                  className={`bg-slate-950 border font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                  className={`bg-slate-950 border font-bold px-1.5 py-0.5 rounded text-[11px] ${
                     (activeCarObj?.chassisHealth ?? 100) < 70
                       ? 'border-rose-500/50 text-rose-400'
                       : 'border-amber-500/40 text-amber-300'
                   }`}
                   title="Integridad aerodinámica y estructural del chasis (abolladuras por impacto)"
                 >
-                  🛠️ {Math.round(activeCarObj?.chassisHealth ?? 100)}%
+                  <Wrench className="w-3 h-3 inline -mt-0.5" /> {Math.round(activeCarObj?.chassisHealth ?? 100)}%
                 </span>
               )}
               <span className="text-slate-700 hidden md:inline">·</span>
@@ -3691,14 +3734,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                           : 'text-emerald-400'
                 }`}
               >
+                {(activeCarObj?.offTrack || (activeCarObj?.overspeedTimer || 0) > 0) && (
+                  <AlertTriangle className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />
+                )}
+                {!activeCarObj?.offTrack && (activeCarObj?.overspeedTimer || 0) <= 0 && (activeCarObj?.slipstreamActive || activeCarObj?.drsActive) && (
+                  <Zap className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />
+                )}
                 {activeCarObj?.offTrack
-                  ? '⚠️ GRAVA (-56%)'
+                  ? 'GRAVA (-56%)'
                   : (activeCarObj?.overspeedTimer || 0) > 0
-                    ? '⚠️ SUBVIRAJE'
+                    ? 'SUBVIRAJE'
                     : activeCarObj?.slipstreamActive
-                      ? '⚡ DRS + REBUFO'
+                      ? 'DRS + REBUFO'
                       : activeCarObj?.drsActive
-                        ? '⚡ DRS ABIERTO'
+                        ? 'DRS ABIERTO'
                         : 'AGARRE ÓPTIMO'}
               </span>
             </div>
@@ -3713,9 +3762,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               title="Estrategia en tiempo real: Ataque ERS (+potencia), Ritmo GP (equilibrado) o Cuidar Gomas (+agarre en curva)"
             >
               {[
-                { id: 'attack' as PaceStrategyMode, label: '⚡ ATAQUE', activeCls: 'bg-rose-500 text-white' },
-                { id: 'balanced' as PaceStrategyMode, label: '⚖️ RITMO', activeCls: 'bg-cyan-500 text-slate-950' },
-                { id: 'conserve' as PaceStrategyMode, label: '🛞 GOMAS', activeCls: 'bg-emerald-500 text-slate-950' }
+                { id: 'attack' as PaceStrategyMode, label: 'ATAQUE', Icon: Zap, activeCls: 'bg-rose-500 text-white' },
+                { id: 'balanced' as PaceStrategyMode, label: 'RITMO', Icon: Scale, activeCls: 'bg-cyan-500 text-slate-950' },
+                { id: 'conserve' as PaceStrategyMode, label: 'GOMAS', Icon: LifeBuoy, activeCls: 'bg-emerald-500 text-slate-950' }
               ].map((m) => (
                 <button
                   key={m.id}
@@ -3726,10 +3775,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     haptics.lightTap();
                     audio.playBeep(m.id === 'attack' ? 780 : m.id === 'conserve' ? 460 : 600, 0.05, 'sine');
                   }}
-                  className={`flex-1 sm:flex-initial px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 rounded text-[10px] font-mono font-extrabold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 rounded text-[11px] font-mono font-extrabold transition-all active:scale-95 cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
                     paceMode === m.id ? m.activeCls : 'text-slate-400 hover:text-white'
                   }`}
                 >
+                  <m.Icon className="w-3.5 h-3.5 shrink-0" />
                   {m.label}
                 </button>
               ))}

@@ -27,6 +27,7 @@ import {
   fetchChallengeByCode
 } from '../utils/onlineMultiplayer';
 import { CAR_LIVERY_PALETTE, CAR_STATS } from '../store/gameStore';
+import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
 import { audio } from '../utils/audio';
 
 interface OnlineHubModalProps {
@@ -623,7 +624,7 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
 
                     <button
                       onClick={handleCreateOnlineRoom}
-                      className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                      className={`w-full py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-md`}
                     >
                       <Play className="w-4 h-4 fill-current" />
                       Crear Sala Online Nueva
@@ -868,7 +869,7 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                           audio.playBeep(880, 0.12, 'sine');
                           onlineClient.startOnlineDrawingPhase();
                         }}
-                        className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 hover:from-amber-300 hover:to-rose-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+                        className={`w-full sm:w-auto px-5 py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg`}
                       >
                         <Play className="w-4 h-4 fill-current" />
                         Iniciar GP Online en Todos los Dispositivos
