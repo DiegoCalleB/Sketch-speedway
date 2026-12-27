@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
-import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
+import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil, Sun, Sunset, Moon, CloudRain, CloudOff, Star } from 'lucide-react';
 import { audio } from '../utils/audio';
 import { TelemetryLab } from './TelemetryLab';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
@@ -33,6 +33,7 @@ import {
   recordIfBetter,
   type LocalGhost
 } from '../utils/progress';
+import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
 import {
   buildChallengeUrl,
   parseChallengeFromHash,
@@ -901,7 +902,7 @@ export const GameUI: React.FC<GameUIProps> = ({
           {phase === 'menu' && (
             <button
               onClick={handleQuickPlay}
-              className="flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap"
+              className={`flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg ${PRIMARY_CTA_CLASS} active:scale-95 font-extrabold text-xs shadow-md transition-all cursor-pointer whitespace-nowrap`}
             >
               <Play className="w-3.5 h-3.5 fill-slate-950" />
               <span>¡JUGAR YA!</span>
@@ -963,7 +964,13 @@ export const GameUI: React.FC<GameUIProps> = ({
               <span className="font-bold text-white">
                 {tracks.find((t) => t.id === dailyChallenge.trackId)?.name}
               </span>{' '}
-              · {dailyChallenge.weather === 'rain' ? '🌧️ Lluvia' : '☀️ Seco'} ·{' '}
+              ·{' '}
+              {dailyChallenge.weather === 'rain' ? (
+                <span className="inline-flex items-center gap-1"><CloudRain className="w-3.5 h-3.5 inline" /> Lluvia</span>
+              ) : (
+                <span className="inline-flex items-center gap-1"><Sun className="w-3.5 h-3.5 inline" /> Seco</span>
+              )}{' '}
+              ·{' '}
               {dailyChallenge.lighting === 'day'
                 ? 'Día'
                 : dailyChallenge.lighting === 'sunset'
@@ -1044,7 +1051,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                     className="text-[11px] text-amber-300 font-mono font-bold"
                     title="Estrellas totales ganadas"
                   >
-                    ★ {totalStars(trackStars)}/18 · {selectedTrack.difficulty}
+                    <Star className="w-3.5 h-3.5 inline -mt-0.5 fill-amber-300 text-amber-300" /> {totalStars(trackStars)}/18 · {selectedTrack.difficulty}
                   </span>
                 </div>
 
@@ -1349,13 +1356,19 @@ export const GameUI: React.FC<GameUIProps> = ({
                     {' · '}
                     {totalLaps === 1 ? '1 vuelta' : `${totalLaps} vueltas`}
                     {' · '}
-                    {lightingPreset === 'day'
-                      ? '☀️ Día'
-                      : lightingPreset === 'sunset'
-                        ? '🌅 Atardecer'
-                        : '🌙 Noche'}
+                    {lightingPreset === 'day' ? (
+                      <span className="inline-flex items-center gap-1"><Sun className="w-3.5 h-3.5 inline" /> Día</span>
+                    ) : lightingPreset === 'sunset' ? (
+                      <span className="inline-flex items-center gap-1"><Sunset className="w-3.5 h-3.5 inline" /> Atardecer</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1"><Moon className="w-3.5 h-3.5 inline" /> Noche</span>
+                    )}
                     {' · '}
-                    {weather === 'rain' ? '🌧️ Lluvia' : '🛞 Seco'}
+                    {weather === 'rain' ? (
+                      <span className="inline-flex items-center gap-1"><CloudRain className="w-3.5 h-3.5 inline" /> Lluvia</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1"><CloudOff className="w-3.5 h-3.5 inline" /> Seco</span>
+                    )}
                   </p>
                 </div>
 
@@ -1416,9 +1429,9 @@ export const GameUI: React.FC<GameUIProps> = ({
                   </div>
                   <div className="grid grid-cols-5 gap-1.5">
                     {[
-                      { id: 'day' as const, label: '☀️ Día', sub: 'Sol GP' },
-                      { id: 'sunset' as const, label: '🌅 Ocaso', sub: 'Dorado' },
-                      { id: 'night' as const, label: '🌙 Noche', sub: 'Focos' }
+                      { id: 'day' as const, label: 'Día', sub: 'Sol GP', Icon: Sun },
+                      { id: 'sunset' as const, label: 'Ocaso', sub: 'Dorado', Icon: Sunset },
+                      { id: 'night' as const, label: 'Noche', sub: 'Focos', Icon: Moon }
                     ].map((preset) => (
                       <button
                         key={preset.id}
@@ -1433,13 +1446,14 @@ export const GameUI: React.FC<GameUIProps> = ({
                             : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        <span className="text-[10.5px] font-bold whitespace-nowrap">{preset.label}</span>
-                        <span className="text-[8.5px] font-mono text-slate-400">{preset.sub}</span>
+                        <preset.Icon className="w-4 h-4" />
+                        <span className="text-[11px] font-bold whitespace-nowrap">{preset.label}</span>
+                        <span className="text-[9.5px] font-mono text-slate-400">{preset.sub}</span>
                       </button>
                     ))}
                     {[
-                      { id: 'dry' as const, label: '🛞 Seco', sub: 'Slicks' },
-                      { id: 'rain' as const, label: '🌧️ Lluvia', sub: 'Wet GP' }
+                      { id: 'dry' as const, label: 'Seco', sub: 'Slicks', Icon: CloudOff },
+                      { id: 'rain' as const, label: 'Lluvia', sub: 'Wet GP', Icon: CloudRain }
                     ].map((wOpt) => (
                       <button
                         key={wOpt.id}
@@ -1456,8 +1470,9 @@ export const GameUI: React.FC<GameUIProps> = ({
                             : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        <span className="text-[10.5px] font-bold whitespace-nowrap">{wOpt.label}</span>
-                        <span className="text-[8.5px] font-mono text-slate-400">{wOpt.sub}</span>
+                        <wOpt.Icon className="w-4 h-4" />
+                        <span className="text-[11px] font-bold whitespace-nowrap">{wOpt.label}</span>
+                        <span className="text-[9.5px] font-mono text-slate-400">{wOpt.sub}</span>
                       </button>
                     ))}
                   </div>
@@ -1513,7 +1528,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                   setMenuStep((s) => (s === 1 ? 2 : 3));
                   audio.playBeep(380, 0.06, 'sine');
                 }}
-                className="flex-1 min-h-[48px] flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap"
+                className={`flex-1 min-h-[48px] flex items-center justify-center gap-2 ${PRIMARY_CTA_CLASS} active:scale-[0.98] font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap`}
               >
                 <span>Siguiente</span>
                 <ChevronRight className="w-4 h-4" />
@@ -1522,7 +1537,7 @@ export const GameUI: React.FC<GameUIProps> = ({
               <button
                 type="button"
                 onClick={handleStartSetup}
-                className="flex-1 min-h-[48px] flex items-center justify-center gap-2 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap"
+                className={`flex-1 min-h-[48px] flex items-center justify-center gap-2 ${PRIMARY_CTA_CLASS} active:scale-[0.98] font-extrabold py-2.5 px-5 rounded-xl shadow-lg transition-all text-sm cursor-pointer whitespace-nowrap`}
               >
                 <span>¡A CORRER!</span>
                 <Play className="w-4 h-4 fill-slate-950" />
@@ -1808,7 +1823,7 @@ export const GameUI: React.FC<GameUIProps> = ({
             <button
               type="button"
               onClick={handleStartSetup}
-              className="flex-1 min-h-[46px] flex items-center justify-center gap-2 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 font-extrabold py-2.5 px-6 rounded-xl shadow-lg transition-all text-xs sm:text-sm cursor-pointer whitespace-nowrap"
+              className={`flex-1 min-h-[46px] flex items-center justify-center gap-2 ${PRIMARY_CTA_CLASS} active:scale-[0.98] font-extrabold py-2.5 px-6 rounded-xl shadow-lg transition-all text-xs sm:text-sm cursor-pointer whitespace-nowrap`}
             >
               <span>¡SALIR A PISTA Y TRAZAR!</span>
               <Play className="w-4 h-4 fill-slate-950" />
@@ -1835,7 +1850,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                   audio.playBeep(880, 0.15, 'sine');
                   onStartRace();
                 }}
-                className="flex items-center gap-1.5 bg-gradient-to-r from-red-500 to-amber-500 hover:from-red-600 hover:to-amber-600 text-white font-extrabold py-1.5 px-4 min-h-[38px] rounded-xl shadow-lg transition-all text-xs cursor-pointer"
+                className={`flex items-center gap-1.5 ${PRIMARY_CTA_CLASS} font-extrabold py-1.5 px-4 min-h-[38px] rounded-xl shadow-lg transition-all text-xs cursor-pointer`}
               >
                 <span>¡COMENZAR LA CARRERA!</span>
                 <Play className="w-3.5 h-3.5 fill-white" />
@@ -2214,7 +2229,15 @@ export const GameUI: React.FC<GameUIProps> = ({
                   </button>
                   <p className="text-[11px] text-slate-300 text-center">
                     Genera un enlace con tu tiempo
-                    {lastRaceStars ? ` y tus ${lastRaceStars}★` : ''} en {selectedTrack.name}:
+                    {lastRaceStars ? (
+                      <>
+                        {' '}y tus {lastRaceStars}{' '}
+                        <Star className="w-3 h-3 inline -mt-0.5 fill-amber-300 text-amber-300" />
+                      </>
+                    ) : (
+                      ''
+                    )}{' '}
+                    en {selectedTrack.name}:
                     quien lo abra juega tu reto directo, con tu fantasma si cabe.
                   </p>
                   {shareFeedback && (
@@ -2233,7 +2256,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                       audio.playBeep(440, 0.1, 'sine');
                       useGameStore.getState().restartWithSameLine();
                     }}
-                    className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all text-center leading-tight"
+                    className={`min-h-[44px] flex items-center justify-center gap-1.5 ${PRIMARY_CTA_CLASS} active:scale-[0.98] text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all text-center leading-tight`}
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                     <span>OTRA VEZ · MISMA TRAZADA</span>
@@ -2256,7 +2279,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                     audio.playBeep(440, 0.1, 'sine');
                     onRestart();
                   }}
-                  className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all whitespace-nowrap"
+                  className={`min-h-[44px] flex items-center justify-center gap-1.5 ${PRIMARY_CTA_CLASS} active:scale-[0.98] text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all whitespace-nowrap`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>OTRA VEZ</span>
