@@ -2,6 +2,13 @@ import { create } from 'zustand';
 import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceResultItem, PlayerTelemetry, LightingPreset, WeatherCondition } from '../types';
 import { TRACKS } from '../utils/tracks';
 import { loadLastTrackId, loadSetup, resolveInitialTrackId } from '../utils/progress';
+import {
+  applyRaceLine,
+  canOfferSameLineRematch,
+  isSnapshotValidFor,
+  snapshotRaceLine,
+  type RaceLineSnapshot
+} from '../utils/rematch';
 
 export interface CarLiveryOption {
   id: string;
@@ -73,6 +80,8 @@ interface GameState {
   raceResults: RaceResultItem[] | null;
   telemetries: Record<string, PlayerTelemetry>;
   isReplaying: boolean;
+  /** Complete lines of the last finished race (Fase 1: misma trazada). */
+  savedRaceLine: RaceLineSnapshot | null;
   
   // Actions
   setPhase: (phase: GamePhase) => void;
@@ -103,6 +112,7 @@ interface GameState {
   clearDrawnPaths: () => void;
   restartGame: () => void;
   restartToDrawing: () => void;
+  restartWithSameLine: () => void;
   goToMenu: () => void;
 }
 
@@ -132,10 +142,12 @@ export const useGameStore = create<GameState>((set, get) => ({
   raceResults: null,
   telemetries: {},
   isReplaying: false,
+  savedRaceLine: null,
 
   setPhase: (phase) => set({ phase }),
-  setSelectedTrack: (selectedTrack) => set({ selectedTrack }),
-  setGameMode: (gameMode) => set({ gameMode }),
+  // Changing track or mode invalidates the saved same-line rematch.
+  setSelectedTrack: (selectedTrack) => set({ selectedTrack, savedRaceLine: null }),
+  setGameMode: (gameMode) => set({ gameMode, savedRaceLine: null }),
   setLightingPreset: (lightingPreset) => set({ lightingPreset }),
   setWeather: (weather) => set({ weather }),
   setTotalLaps: (totalLaps) =>
@@ -156,6 +168,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       return {
         totalLaps: clampedLaps,
         players: updatedPlayers,
+        savedRaceLine: null,
         activePlayerIndex:
           firstIncompleteIdx !== -1 ? firstIncompleteIdx : state.activePlayerIndex
       };
@@ -201,7 +214,8 @@ export const useGameStore = create<GameState>((set, get) => ({
       phase: 'drawing',
       raceResults: null,
       telemetries: {},
-      isReplaying: false
+      isReplaying: false,
+      savedRaceLine: null
     });
   },
 
@@ -311,7 +325,25 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   setActivePlayerIndex: (activePlayerIndex) => set({ activePlayerIndex }),
-  setRaceResults: (raceResults) => set({ raceResults }),
+  setRaceResults: (raceResults) =>
+    set((state) => {
+      if (!raceResults) return { raceResults };
+      // A race just finished: snapshot every player's complete lines so the
+      // results screen can offer «OTRA VEZ» with the same trazada. In Vs IA
+      // the bot's lines are the ones it actually raced (generated once at
+      // countdown and stored on the player), so the rematch re-runs the
+      // exact same rival — they are NOT regenerated.
+      const snap = snapshotRaceLine(
+        state.players,
+        {
+          trackId: state.selectedTrack.id,
+          gameMode: state.gameMode,
+          totalLaps: state.totalLaps
+        },
+        state.isReplaying
+      );
+      return snap ? { raceResults, savedRaceLine: snap } : { raceResults };
+    }),
   setTelemetries: (telemetries) => set({ telemetries }),
 
   startReplay: () => {
@@ -335,7 +367,8 @@ export const useGameStore = create<GameState>((set, get) => ({
       raceResults: null,
       telemetries: {},
       activePlayerIndex: 0,
-      isReplaying: false
+      isReplaying: false,
+      savedRaceLine: null
     });
   },
 
@@ -354,12 +387,14 @@ export const useGameStore = create<GameState>((set, get) => ({
       telemetries: {},
       activePlayerIndex: 0,
       isReplaying: false,
+      savedRaceLine: null,
       phase: 'drawing'
     }));
   },
 
   restartToDrawing: () => {
     // Instant rematch: same track/mode/laps/players, straight back to drawing.
+    // Redrawing invalidates the saved same-line snapshot.
     set((state) => ({
       players: state.players.map((p) => ({
         ...p,
@@ -374,8 +409,44 @@ export const useGameStore = create<GameState>((set, get) => ({
       telemetries: {},
       activePlayerIndex: 0,
       isReplaying: false,
+      savedRaceLine: null,
       phase: 'drawing'
     }));
+  },
+
+  restartWithSameLine: () => {
+    // «Correr con la misma trazada»: relaunch the race with the exact lines
+    // of the last finished race (or of the race in progress, from pause),
+    // without passing through the drawing phase. No-op when not eligible
+    // (incomplete lines, ghost/online players, TV replay).
+    const state = get();
+    const config = {
+      trackId: state.selectedTrack.id,
+      gameMode: state.gameMode,
+      totalLaps: state.totalLaps
+    };
+    let nextPlayers: Player[] | null = null;
+    if (state.savedRaceLine && isSnapshotValidFor(state.savedRaceLine, config)) {
+      nextPlayers = applyRaceLine(state.players, state.savedRaceLine);
+    } else if (
+      canOfferSameLineRematch({
+        players: state.players,
+        totalLaps: state.totalLaps,
+        isReplaying: state.isReplaying
+      })
+    ) {
+      const snap = snapshotRaceLine(state.players, config, state.isReplaying);
+      if (snap) nextPlayers = applyRaceLine(state.players, snap);
+    }
+    if (!nextPlayers) return;
+    set({
+      players: nextPlayers,
+      raceResults: null,
+      telemetries: {},
+      activePlayerIndex: 0,
+      isReplaying: false,
+      phase: 'racing'
+    });
   },
 
   restartGame: () => {
@@ -396,6 +467,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         telemetries: {},
         activePlayerIndex: 0,
         isReplaying: false,
+        savedRaceLine: null,
         phase: 'drawing'
       }));
     } else {
@@ -406,6 +478,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         telemetries: {},
         activePlayerIndex: 0,
         isReplaying: false,
+        savedRaceLine: null,
         phase: 'menu'
       });
     }

@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
-import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil } from 'lucide-react';
 import { audio } from '../utils/audio';
 import { TelemetryLab } from './TelemetryLab';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
@@ -15,6 +15,7 @@ import {
   submitLeaderboardRecord
 } from '../utils/onlineMultiplayer';
 import { computeTelemetryEvaluation, getPerfectLapGuide } from '../utils/tracks';
+import { canOfferSameLineRematch, isSnapshotValidFor } from '../utils/rematch';
 import {
   loadStars,
   saveStars,
@@ -92,6 +93,18 @@ export const GameUI: React.FC<GameUIProps> = ({
   const setLightingPreset = useGameStore((s) => s.setLightingPreset);
   const weather = useGameStore((s) => s.weather);
   const setWeather = useGameStore((s) => s.setWeather);
+  const savedRaceLine = useGameStore((s) => s.savedRaceLine);
+  // «OTRA VEZ» con la misma trazada solo aparece si la carrera terminada
+  // dejó una trazada completa guardada y válida para esta configuración
+  // (sin trazada guardada no hay revancha directa: se redibuja, como antes).
+  const canRematchSameLine =
+    phase === 'results' &&
+    isSnapshotValidFor(savedRaceLine, {
+      trackId: selectedTrack.id,
+      gameMode,
+      totalLaps
+    }) &&
+    canOfferSameLineRematch({ players, totalLaps, isReplaying: false });
   const [isMuted, setIsMuted] = useState(audio.getMuted());
   const [selectedAiArchetype, setSelectedAiArchetype] = useState<AIArchetype>(
     () => loadSetup().aiArchetype ?? 'apex_master'
@@ -2173,16 +2186,42 @@ export const GameUI: React.FC<GameUIProps> = ({
 
             {/* STICKY BOTTOM BAR FOR RESULTS — ALWAYS VISIBLE */}
             <div className="sticky bottom-2 z-30 bg-slate-900/95 border border-slate-800 p-2.5 sm:p-3 rounded-xl shadow-2xl grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2">
-              <button
-                onClick={() => {
-                  audio.playBeep(440, 0.1, 'sine');
-                  onRestart();
-                }}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>OTRA VEZ</span>
-              </button>
+              {canRematchSameLine ? (
+                <>
+                  <button
+                    onClick={() => {
+                      audio.playBeep(440, 0.1, 'sine');
+                      useGameStore.getState().restartWithSameLine();
+                    }}
+                    className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all text-center leading-tight"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>OTRA VEZ · MISMA TRAZADA</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      audio.playBeep(392, 0.1, 'sine');
+                      onRestart();
+                    }}
+                    className="min-h-[44px] flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-emerald-300 border border-emerald-500/40 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer transition-all text-center leading-tight"
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>REDIBUJAR TRAZADA</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={() => {
+                    audio.playBeep(440, 0.1, 'sine');
+                    onRestart();
+                  }}
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 active:scale-[0.98] text-slate-950 text-xs font-extrabold py-2 px-4 rounded-xl cursor-pointer shadow-md transition-all whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>OTRA VEZ</span>
+                </button>
+              )}
 
               <button
                 onClick={() => {
