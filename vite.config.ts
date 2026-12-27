@@ -24,8 +24,8 @@ export default defineConfig(() => {
           short_name: 'Draw Race',
           description:
             'Un juego de carreras interactivo donde dibujas la trayectoria y velocidad de tu coche para competir en circuitos desafiantes.',
-          theme_color: '#090d16',
-          background_color: '#090d16',
+          theme_color: '#020617',
+          background_color: '#020617',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',

@@ -144,7 +144,9 @@ export const OfflineIndicator: React.FC = () => {
       style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
     >
       <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-      <span>Modo Offline · Jugando sin conexión</span>
+      <span>
+        Modo Offline<span className="hidden sm:inline"> · Jugando sin conexión</span>
+      </span>
     </div>
   );
 };

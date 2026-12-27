@@ -1007,7 +1007,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                     setMenuStep(s.n);
                     audio.playBeep(300, 0.05, 'sine');
                   }}
-                  className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-extrabold transition-all cursor-pointer min-h-[34px] ${
+                  className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-extrabold transition-all cursor-pointer min-h-[40px] ${
                     state === 'active'
                       ? 'bg-amber-400/15 border-amber-400 text-amber-300'
                       : state === 'done'
@@ -1887,7 +1887,7 @@ export const GameUI: React.FC<GameUIProps> = ({
         ) : (
           <div className="flex flex-col gap-3 animate-fadeIn">
             <div className="flex flex-col gap-3 bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-xl shadow-lg">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2.5">
                   <Trophy className="w-6 h-6 text-amber-400 shrink-0" />
                   <div>
@@ -2215,16 +2215,6 @@ export const GameUI: React.FC<GameUIProps> = ({
               >
                 <Activity className="w-3.5 h-3.5" />
                 <span>Telemetría F1</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  audio.playBeep(330, 0.1, 'sine');
-                  useGameStore.getState().goToMenu();
-                }}
-                className="min-h-[44px] flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-amber-400 border border-slate-700 text-xs font-bold py-2 px-4 rounded-xl cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <span>Menú Principal</span>
               </button>
             </div>
           </div>

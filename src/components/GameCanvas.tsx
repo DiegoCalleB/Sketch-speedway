@@ -2759,8 +2759,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         {/* First-run one-line tutorial */}
         {phase === 'drawing' && showTutorial && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
-            <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl whitespace-nowrap">
-              ✏️ Dibuja tu camino y suelta para correr
+            <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl text-center leading-snug max-w-[92vw]">
+              ✏️ Dibuja tu camino: la velocidad de tu dedo es la velocidad del coche
             </div>
           </div>
         )}
