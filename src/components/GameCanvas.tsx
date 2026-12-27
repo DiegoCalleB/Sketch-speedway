@@ -30,13 +30,13 @@ import {
 import { stepVehiclePhysics, resolveCarCollisions } from '../utils/vehiclePhysics';
 import { useGameStore } from '../store/gameStore';
 import { tutorialSeen, markTutorialSeen } from '../utils/progress';
-import {
-  advanceGuidedTutorial,
-  initialGuidedStep,
-  type GuidedTutorialEvent,
-  type GuidedTutorialStep
-} from '../utils/firstRun';
 import { canOfferSameLineRematch } from '../utils/rematch';
+import {
+  validateStroke,
+  undoLastSegment,
+  strokeFailureMessage,
+  type StrokeFailureKind
+} from '../utils/forgivingDraw';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -249,6 +249,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [activeMaxSafeSpeed, setActiveMaxSafeSpeed] = useState<number | null>(null);
   const [activeSafetyStatus, setActiveSafetyStatus] = useState<SegmentSafetyInfo['status']>('safe_corner');
   const [drawingError, setDrawingError] = useState<string | null>(null);
+  // Dibujo indulgente (Fase 3): fallo de validación al soltar. El trazo se
+  // conserva en pantalla y el error queda marcado hasta corregirlo; este
+  // estado NO caduca como el toast de drawingError.
+  const [strokeError, setStrokeError] = useState<{
+    kind: StrokeFailureKind;
+    nextCheckpointIndex: number | null;
+    message: string;
+  } | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [showPerfectLap, setShowPerfectLap] = useState(false);
   const [ghostFloatIdx, setGhostFloatIdx] = useState(0);
@@ -290,21 +298,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [isRacePaused, setIsRacePaused] = useState(false);
   const isRacePausedRef = useRef(false);
   const pauseStartedAtRef = useRef(0);
-  // Guided first-run tutorial (Fase 2): 2 steps during the first drawing
-  // phase. The drawrace_f1_tutorial_seen_v1 flag is marked ONLY when the
-  // first lap is completed or the player explicitly skips — never at the
-  // first stroke (the old one-liner vanished forever there), and if the
-  // first stroke is erased by an error the help comes back to step 1.
-  const [tutorialStep, setTutorialStep] = useState<GuidedTutorialStep>(() =>
-    initialGuidedStep(tutorialSeen())
-  );
-  const applyTutorialEvent = (event: GuidedTutorialEvent) => {
-    setTutorialStep((prev) => {
-      const next = advanceGuidedTutorial(prev, event);
-      if (next.markSeen) markTutorialSeen();
-      return next.step;
-    });
-  };
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => !tutorialSeen());
   const segmentSnapshotsRef = useRef<{ sector: number; length: number }[]>([]);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
   const isReplayPausedRef = useRef(false);
@@ -470,30 +464,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       : Math.min(totalLaps, activePlayerSavedLaps.length + 1);
   const isDrawingBlockedByReady = allPlayersReady && redrawLapTarget === null;
 
-  // Guided tutorial completion / reappearance (Fase 2). A lap saved by ANY
-  // human player completes the tutorial (marks the flag seen). If the player
-  // is back on step 2 with an empty canvas and no lap saved — their stroke
-  // was erased by an error or an undo — the help returns to step 1.
-  const anyHumanLapSaved = players.some((p) => !p.isAI && (p.lapPaths?.length || 0) > 0);
-  useEffect(() => {
-    if (tutorialStep !== 'done' && anyHumanLapSaved) {
-      applyTutorialEvent('lapCompleted');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tutorialStep, anyHumanLapSaved]);
-  useEffect(() => {
-    if (
-      phase === 'drawing' &&
-      tutorialStep === 'sectors' &&
-      !isDrawing &&
-      !hasDrawnPoints &&
-      !anyHumanLapSaved
-    ) {
-      applyTutorialEvent('strokeErased');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, tutorialStep, isDrawing, hasDrawnPoints, anyHumanLapSaved]);
-
   // Compute exact start anchor for the current lap being drawn (gridPos for V1, or previous lap's finish exit for V2..N)
   const midStartLine = {
     x: (track.startLine.p1.x + track.startLine.p2.x) * 0.5,
@@ -611,29 +581,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
   };
 
-  // Undo the last completed track segment of the stroke being drawn
-  // (segments are fixed as each checkpoint gate is crossed).
+  // Undo the last segment of the stroke being drawn (segments are fixed as
+  // each checkpoint gate is crossed). Dibujo indulgente: la lógica pura de
+  // forgivingDraw garantiza que nunca se borra más que el último tramo —
+  // antes del primer checkpoint recorta por distancia en vez de volver a
+  // la foto inicial de 1 punto.
   const handleUndoSegment = () => {
     const current = drawnPointsRef.current;
     if (current.length <= 1) return;
-    const stack = segmentSnapshotsRef.current;
-    let keepLength = 1;
-    let newSector = 0;
-    if (stack.length >= 2) {
-      const prev = stack[stack.length - 2];
-      keepLength = prev.length;
-      newSector = prev.sector;
-      segmentSnapshotsRef.current = stack.slice(0, -1);
-    } else {
-      segmentSnapshotsRef.current = [];
-    }
-    const truncated = current.slice(0, Math.max(1, keepLength));
+    const result = undoLastSegment(current, segmentSnapshotsRef.current);
+    if (!result.changed) return;
+    const truncated = current.slice(0, result.keepLength);
+    segmentSnapshotsRef.current = result.snapshots;
     drawnPointsRef.current = truncated;
     setDrawnPoints([...truncated]);
-    drawingSectorProgressRef.current = newSector;
-    setDrawingSectorProgress(newSector);
+    drawingSectorProgressRef.current = result.sector;
+    setDrawingSectorProgress(result.sector);
     setHasDrawnPoints(truncated.length > 1);
     setActiveSpeed(null);
+    setDrawingError(null);
+    setStrokeError(null);
     haptics.lightTap();
     audio.playBeep(300, 0.06, 'sine');
   };
@@ -1437,6 +1404,45 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         : Math.min(distAnchor, distFinishMid, distGrid);
     const maxStartDist = e.pointerType === 'touch' ? 105 : 80;
 
+    // Dibujo indulgente: si hay un trazo conservado en pantalla (p. ej. tras
+    // un error al soltar), tocar cerca de su final REANUDA el dibujo desde
+    // ahí; tocar en otro sitio no lo descarta — solo el botón Borrar o
+    // completar la vuelta lo retira.
+    const preservedPoints = drawnPointsRef.current;
+    if (preservedPoints.length > 1) {
+      const lastPt = preservedPoints[preservedPoints.length - 1];
+      const distTip = Math.hypot(x - lastPt.x, y - lastPt.y);
+      if (distTip > maxStartDist) {
+        setDrawingError(
+          'Tienes un trazo guardado en pantalla: sigue dibujando desde su final, deshaz el último tramo o pulsa Borrar para empezar de cero.'
+        );
+        audio.playBeep(220, 0.12, 'square');
+        haptics.errorBuzz();
+        return;
+      }
+      activePointerIdRef.current = e.pointerId;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore pointer capture error
+      }
+      if (showTutorial) {
+        setShowTutorial(false);
+        markTutorialSeen();
+      }
+      setShowGuide(false);
+      setDrawingError(null);
+      setStrokeError(null);
+      setIsDrawing(true);
+      drawingLapsCompletedRef.current = [...(activePlayer.lapPaths || [])];
+      justSavedLapInMoveRef.current = false;
+      drawingSegmentIdxRef.current = getTrackSurfaceInfo(lastPt, track).segmentIdx;
+      setActiveSpeed(lastPt.speed);
+      haptics.lightTap();
+      audio.playBeep(523.25, 0.07, 'sine');
+      return;
+    }
+
     if (startDist > maxStartDist) {
       setDrawingError(
         activeDrawingLapNumber === 1
@@ -1455,14 +1461,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // ignore pointer capture error
     }
 
-    // First valid stroke: advance the guided tutorial to step 2 (sectors /
-    // finish line). It is NOT marked seen here — only a completed lap or an
-    // explicit skip does that, so an erased first stroke brings help back.
-    applyTutorialEvent('strokeStarted');
+    if (showTutorial) {
+      setShowTutorial(false);
+      markTutorialSeen();
+    }
     segmentSnapshotsRef.current = [];
 
     setShowGuide(false);
     setDrawingError(null);
+    setStrokeError(null);
     setIsDrawing(true);
     drawingSectorProgressRef.current = 0;
     setDrawingSectorProgress(0);
@@ -1715,116 +1722,53 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       return;
     }
 
-    if (activePath.length < 12) {
-      setDrawingError(
-        `La trazada de la Vuelta ${activeDrawingLapNumber} es demasiado corta. Completa el circuito hasta cruzar la meta.`
-      );
-      drawnPointsRef.current = [];
-      setDrawnPoints([]);
-      setHasDrawnPoints(false);
+    // DIBUJO INDULGENTE (Fase 3): la validación al soltar ya no borra el
+    // trazo. validateStroke (lógica pura, con las indulgencias históricas:
+    // autocompletado a ≤65 de meta) solo clasifica el resultado; si hay
+    // fallo, el trazo SE CONSERVA en pantalla, el error queda marcado de
+    // forma específica (puerta/meta en rojo + aviso persistente) y el
+    // jugador puede seguir desde el final, deshacer el último tramo o
+    // borrarlo con el botón Borrar. No cuenta como vuelta válida.
+    const validation = validateStroke(activePath, track);
+
+    if (validation.kind !== 'valid') {
+      const message = strokeFailureMessage(validation.kind, {
+        lapNumber: activeDrawingLapNumber,
+        checkpointsCrossed: validation.checkpointsCrossed,
+        requiredCheckpoints: track.checkpoints.length
+      });
+      setDrawingError(message);
+      setStrokeError({
+        kind: validation.kind,
+        nextCheckpointIndex:
+          validation.kind === 'missing_checkpoints' ? validation.nextCheckpointIndex : null,
+        message
+      });
+      if (validation.kind !== 'too_short') {
+        audio.playBeep(180, 0.2, 'triangle');
+        haptics.errorBuzz();
+      }
+      // El progreso de sectores refleja lo realmente cruzado en orden; los
+      // puntos y las fotos por checkpoint quedan intactos para poder
+      // continuar el trazo o deshacer el último tramo.
+      drawingSectorProgressRef.current = validation.checkpointsCrossed;
+      setDrawingSectorProgress(validation.checkpointsCrossed);
       setActiveSpeed(null);
       setActiveMaxSafeSpeed(null);
-      drawingSectorProgressRef.current = 0;
-      setDrawingSectorProgress(0);
       return;
     }
 
-    let cpProgress = 0;
-    let lastCpIdx = 0;
-
-    for (let i = 1; i < activePath.length; i++) {
-      const p1 = activePath[i - 1];
-      const p2 = activePath[i];
-
-      while (cpProgress < track.checkpoints.length) {
-        const currentCp = track.checkpoints[cpProgress];
-        if (
-          checkSegmentCrossing(p1, p2, currentCp) ||
-          distToSegment(p2, currentCp.p1, currentCp.p2).dist < 12
-        ) {
-          cpProgress++;
-          lastCpIdx = i;
-        } else {
-          break;
-        }
-      }
-    }
-
-    const requiredCps = track.checkpoints.length;
-
-    if (cpProgress < requiredCps) {
-      setDrawingError(
-        `Faltan sectores en V${activeDrawingLapNumber} (${cpProgress}/${requiredCps}). Sigue S1 → S2 → S3 hasta la meta.`
-      );
-      audio.playBeep(180, 0.2, 'triangle');
-      drawnPointsRef.current = [];
-      setDrawnPoints([]);
-      setHasDrawnPoints(false);
-      setActiveSpeed(null);
-      setActiveMaxSafeSpeed(null);
-      drawingSectorProgressRef.current = 0;
-      setDrawingSectorProgress(0);
-      return;
-    }
-
-    let finishCrossIdx = -1;
-    for (let i = Math.max(1, lastCpIdx); i < activePath.length; i++) {
-      if (checkSegmentCrossing(activePath[i - 1], activePath[i], track.startLine)) {
-        finishCrossIdx = i;
-        break;
-      }
-    }
-
-    // Forgiving auto-complete if the user passed all checkpoints and released near the finish line
-    if (finishCrossIdx === -1) {
-      const endPt = activePath[activePath.length - 1];
-      const distToStartLine = distToSegment(endPt, track.startLine.p1, track.startLine.p2).dist;
-      if (distToStartLine <= 65) {
-        const gridAngle = track.startGrid[0].angle;
-        const acrossPt: Point = {
-          x: midStartLine.x + Math.cos(gridAngle) * 28,
-          y: midStartLine.y + Math.sin(gridAngle) * 28,
-          t: endPt.t + 25,
-          speed: Math.max(3.5, endPt.speed)
-        };
-        activePath.push(acrossPt);
-        finishCrossIdx = activePath.length - 1;
-      }
-    }
-
-    if (finishCrossIdx === -1) {
-      setDrawingError(`¡Casi! Cruza la línea blanca de META para cerrar la Vuelta ${activeDrawingLapNumber}.`);
-      audio.playBeep(180, 0.2, 'triangle');
-      drawnPointsRef.current = [];
-      setDrawnPoints([]);
-      setHasDrawnPoints(false);
-      setActiveSpeed(null);
-      setActiveMaxSafeSpeed(null);
-      drawingSectorProgressRef.current = 0;
-      setDrawingSectorProgress(0);
-      return;
-    }
-
-    const fP1 = activePath[finishCrossIdx - 1];
-    const fP2 = activePath[finishCrossIdx];
+    const finishCrossIdx = validation.finishCrossIdx;
+    const effectivePath = validation.points;
+    const fP1 = effectivePath[finishCrossIdx - 1];
+    const fP2 = effectivePath[finishCrossIdx];
     const gridAngle = track.startGrid[0].angle;
     const drawVec = { x: fP2.x - fP1.x, y: fP2.y - fP1.y };
-    const dot = drawVec.x * Math.cos(gridAngle) + drawVec.y * Math.sin(gridAngle);
 
-    if (dot < -0.2) {
-      setDrawingError('Estás cruzando la meta en sentido contrario.');
-      audio.playBeep(180, 0.2, 'triangle');
-      drawnPointsRef.current = [];
-      setDrawnPoints([]);
-      setHasDrawnPoints(false);
-      setActiveSpeed(null);
-      setActiveMaxSafeSpeed(null);
-      drawingSectorProgressRef.current = 0;
-      setDrawingSectorProgress(0);
-      return;
-    }
-
-    const finalSmoothPath = buildFinalizedLapPath(activePath.slice(0, finishCrossIdx + 1), drawVec);
+    const finalSmoothPath = buildFinalizedLapPath(
+      effectivePath.slice(0, finishCrossIdx + 1),
+      drawVec
+    );
 
     audio.playBeep(587.33, 0.09, 'sine');
     audio.playBeep(880.0, 0.18, 'sine');
@@ -1860,15 +1804,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     drawingSectorProgressRef.current = 0;
     setDrawingSectorProgress(0);
     setDrawingError(null);
+    setStrokeError(null);
   };
 
   const handleClear = () => {
+    // Borrado explícito de la vuelta: es la ÚNICA vía que borra todo el trazo.
     activePointerIdRef.current = null;
     drawnPointsRef.current = [];
     setDrawnPoints([]);
     setHasDrawnPoints(false);
     setActiveSpeed(null);
     setActiveMaxSafeSpeed(null);
+    segmentSnapshotsRef.current = [];
+    setStrokeError(null);
     drawingSectorProgressRef.current = 0;
     setDrawingSectorProgress(0);
     setDrawingError(null);
@@ -1893,6 +1841,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     drawingSectorProgressRef.current = 0;
     setDrawingSectorProgress(0);
     setDrawingError(null);
+    setStrokeError(null);
+    segmentSnapshotsRef.current = [];
     setRedrawLapTarget(null);
     setInspectLapIndex(0);
     setLapSavedNotice(null);
@@ -2158,6 +2108,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                       setActiveSpeed(null);
                       setActiveMaxSafeSpeed(null);
                       setDrawingError(null);
+                      setStrokeError(null);
+                      segmentSnapshotsRef.current = [];
                       drawingSectorProgressRef.current = 0;
                       setDrawingSectorProgress(0);
                     }}
@@ -2330,8 +2282,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               </div>
             )}
 
-            {/* Undo last drawn segment (fixed at each checkpoint) */}
-            {phase === 'drawing' && !isDrawingBlockedByReady && drawingSectorProgress > 0 && (
+            {/* Undo last drawn segment (fixed at each checkpoint; before the
+                first checkpoint it trims only the last stretch by distance) */}
+            {phase === 'drawing' &&
+              !isDrawingBlockedByReady &&
+              (drawingSectorProgress > 0 || drawnPoints.length > 1) && (
               <button
                 type="button"
                 onClick={handleUndoSegment}
@@ -2818,29 +2773,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           </div>
         )}
 
-        {/* First-run guided tutorial (Fase 2): 2 short steps, skippable,
-            never blocks drawing (only the Saltar button takes touches). */}
-        {phase === 'drawing' && tutorialStep !== 'done' && (
+        {/* First-run one-line tutorial */}
+        {phase === 'drawing' && showTutorial && (
           <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-fadeIn">
             <div className="bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-2xl text-center leading-snug max-w-[92vw]">
-              {tutorialStep === 'speed' ? (
-                <span>
-                  ✏️ 1/2 · Dibuja la trazada: cuanto más rápido muevas el dedo, más rápido irá el
-                  coche en ese tramo. En las curvas, ve despacio.
-                </span>
-              ) : (
-                <span>
-                  🏁 2/2 · Pasa por los sectores S1 → S2 → S3 en orden y cruza la meta para guardar
-                  la vuelta.
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => applyTutorialEvent('skipped')}
-                className="pointer-events-auto ml-2 align-middle bg-slate-950/85 text-amber-300 font-bold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer"
-              >
-                Saltar
-              </button>
+              ✏️ Dibuja tu camino: la velocidad de tu dedo es la velocidad del coche
             </div>
           </div>
         )}
@@ -2874,6 +2811,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               {track.checkpoints.map((cp, idx) => {
                 const isCompleted = drawingSectorProgress > idx;
                 const isNext = drawingSectorProgress === idx;
+                const isErrorTarget =
+                  strokeError?.kind === 'missing_checkpoints' &&
+                  strokeError.nextCheckpointIndex === idx;
                 const midX = (cp.p1.x + cp.p2.x) * 0.5;
                 const midY = (cp.p1.y + cp.p2.y) * 0.5;
                 return (
@@ -2883,17 +2823,44 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                       y1={cp.p1.y}
                       x2={cp.p2.x}
                       y2={cp.p2.y}
-                      stroke={isCompleted ? '#10b981' : isNext ? '#fbbf24' : '#64748b'}
-                      strokeWidth={isNext ? '3.2' : '2'}
+                      stroke={
+                        isErrorTarget
+                          ? '#f43f5e'
+                          : isCompleted
+                            ? '#10b981'
+                            : isNext
+                              ? '#fbbf24'
+                              : '#64748b'
+                      }
+                      strokeWidth={isErrorTarget ? '4.5' : isNext ? '3.2' : '2'}
                       strokeDasharray="5,5"
-                      opacity={isCompleted ? 0.55 : isNext ? 0.9 : 0.45}
+                      opacity={isCompleted ? 0.55 : isNext || isErrorTarget ? 0.95 : 0.45}
                     />
+                    {isErrorTarget && (
+                      <circle
+                        cx={midX}
+                        cy={midY}
+                        r="15"
+                        fill="none"
+                        stroke="#f43f5e"
+                        strokeWidth="2"
+                        opacity="0.85"
+                      />
+                    )}
                     <g transform={usePortraitLayout ? `rotate(-90, ${midX}, ${midY})` : undefined}>
                       <circle
                         cx={midX}
                         cy={midY}
                         r="9.5"
-                        fill={isCompleted ? '#065f46' : isNext ? '#f59e0b' : '#1e293b'}
+                        fill={
+                          isErrorTarget
+                            ? '#be123c'
+                            : isCompleted
+                              ? '#065f46'
+                              : isNext
+                                ? '#f59e0b'
+                                : '#1e293b'
+                        }
                         stroke={isCompleted ? '#10b981' : '#f8fafc'}
                         strokeWidth="1.5"
                         opacity="0.95"
@@ -3043,14 +3010,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 </g>
               )}
 
-              {/* Start/Finish Line in SVG */}
+              {/* Start/Finish Line in SVG (rose when the preserved stroke failed at the finish) */}
               <line
                 x1={track.startLine.p1.x}
                 y1={track.startLine.p1.y}
                 x2={track.startLine.p2.x}
                 y2={track.startLine.p2.y}
-                stroke={drawingSectorProgress >= track.checkpoints.length ? '#10b981' : '#ffffff'}
-                strokeWidth={drawingSectorProgress >= track.checkpoints.length ? '5' : '3.5'}
+                stroke={
+                  strokeError?.kind === 'reverse_finish' || strokeError?.kind === 'no_finish'
+                    ? '#f43f5e'
+                    : drawingSectorProgress >= track.checkpoints.length
+                      ? '#10b981'
+                      : '#ffffff'
+                }
+                strokeWidth={
+                  strokeError?.kind === 'reverse_finish' || strokeError?.kind === 'no_finish'
+                    ? '5.5'
+                    : drawingSectorProgress >= track.checkpoints.length
+                      ? '5'
+                      : '3.5'
+                }
                 strokeDasharray="6,4"
                 opacity="0.9"
               />
@@ -3327,6 +3306,38 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   </text>
                 </g>
               ))}
+
+              {/* Dibujo indulgente: marcador del error sobre el final del
+                  trazo conservado — desde aquí se sigue dibujando. */}
+              {strokeError && drawnPoints.length > 1 && (
+                <g
+                  transform={
+                    usePortraitLayout
+                      ? `rotate(-90, ${drawnPoints[drawnPoints.length - 1].x}, ${drawnPoints[drawnPoints.length - 1].y})`
+                      : undefined
+                  }
+                >
+                  <circle
+                    cx={drawnPoints[drawnPoints.length - 1].x}
+                    cy={drawnPoints[drawnPoints.length - 1].y}
+                    r="11"
+                    fill="#be123c"
+                    stroke="#fda4af"
+                    strokeWidth="2"
+                  />
+                  <text
+                    x={drawnPoints[drawnPoints.length - 1].x}
+                    y={drawnPoints[drawnPoints.length - 1].y + 3.8}
+                    textAnchor="middle"
+                    fill="#ffffff"
+                    fontSize="11"
+                    fontWeight="bold"
+                    fontFamily="monospace"
+                  >
+                    !
+                  </text>
+                </g>
+              )}
             </g>
           </svg>
         ) : (
@@ -3477,6 +3488,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             <p className="font-sans font-semibold leading-tight">{lapSavedNotice}</p>
           </div>
         ) : null}
+
+        {/* Dibujo indulgente: aviso PERSISTENTE del error del trazo conservado
+            (sigue visible cuando el toast temporal caduca, hasta corregirlo) */}
+        {strokeError && !drawingError && phase === 'drawing' && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-rose-950/95 border border-rose-700 text-rose-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs max-w-[92%] shadow-xl z-30 pointer-events-none">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <p className="font-sans font-semibold leading-tight">
+              TRAZO CONSERVADO CON ERROR: {strokeError.message}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Unified Bottom Telemetry & Controls Dock */}
