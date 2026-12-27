@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceResultItem, PlayerTelemetry, LightingPreset, WeatherCondition } from '../types';
 import { TRACKS } from '../utils/tracks';
-import { loadSetup } from '../utils/progress';
+import { loadLastTrackId, loadSetup, resolveInitialTrackId } from '../utils/progress';
 
 export interface CarLiveryOption {
   id: string;
@@ -109,14 +109,11 @@ interface GameState {
 /** First ever run lands on Óvalo (tutorial); after that, resume the last
  *  track actually played so the game doesn't always open on the same one. */
 function initialTrack(): Track {
-  try {
-    const lastId = localStorage.getItem('drawrace_f1_last_track_v1');
-    const last = lastId ? TRACKS.find((t) => t.id === lastId) : undefined;
-    if (last) return last;
-  } catch {
-    // storage unavailable — fall through to Óvalo
-  }
-  return TRACKS.find((t) => t.id === 'oval') || TRACKS[0];
+  const initialId = resolveInitialTrackId(
+    loadLastTrackId(),
+    TRACKS.map((t) => t.id)
+  );
+  return TRACKS.find((t) => t.id === initialId) || TRACKS[0];
 }
 
 // Resume the last configuration the player actually used (mode, laps,

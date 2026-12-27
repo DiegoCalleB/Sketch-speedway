@@ -137,6 +137,56 @@ export function saveSetup(setup: SavedSetup): void {
 }
 
 /**
+ * Which track the game opens on: the last one actually played when it is
+ * still a valid track id, otherwise Óvalo (the tutorial track).
+ */
+export function resolveInitialTrackId(
+  lastTrackId: string | null | undefined,
+  validTrackIds: readonly string[]
+): string {
+  if (lastTrackId && validTrackIds.includes(lastTrackId)) return lastTrackId;
+  return 'oval';
+}
+
+// --- Official track records (best single lap per track) ----------------------
+
+export const RECORDS_KEY = 'drawrace_f1_records_v1';
+
+export function loadRecords(): Record<string, number> {
+  try {
+    const saved = localStorage.getItem(RECORDS_KEY);
+    return saved ? (JSON.parse(saved) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveRecords(records: Record<string, number>): void {
+  try {
+    localStorage.setItem(RECORDS_KEY, JSON.stringify(records));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Pure records update: a lap only replaces the stored record when it is
+ * strictly faster. Returns the (possibly unchanged) map and whether the
+ * lap was a new record.
+ */
+export function recordIfBetter(
+  records: Record<string, number>,
+  trackId: string,
+  lapMs: number
+): { records: Record<string, number>; isRecord: boolean } {
+  const prevBest = records[trackId];
+  if (!prevBest || lapMs < prevBest) {
+    return { records: { ...records, [trackId]: lapMs }, isRecord: true };
+  }
+  return { records, isRecord: false };
+}
+
+/**
  * Star rating for a finished race, calibrated against the game's own
  * "perfect lap" evaluator (getPerfectLapGuide):
  *  - 1 star: finish the race.
