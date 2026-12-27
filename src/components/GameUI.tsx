@@ -1,12 +1,25 @@
-import React, { useState, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
 import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil, Sun, Sunset, Moon, CloudRain, CloudOff, Star } from 'lucide-react';
 import { audio } from '../utils/audio';
-import { TelemetryLab } from './TelemetryLab';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
 import { PWAInstallButton } from './PWAControls';
-import { OnlineHubModal } from './OnlineHubModal';
+
+// Code-splitting (Fase 6): neither the online hub nor the telemetry lab is
+// needed for the first race, so both load on demand.
+// - TelemetryLab only renders inside the results screen's telemetry tab:
+//   a plain lazy + Suspense is enough.
+// - OnlineHubModal must STAY MOUNTED once it has loaded: while closed it
+//   holds the onlineClient subscription that starts room races. So it is
+//   mounted lazily on first open and never unmounted afterwards
+//   ("lazy-once") — identical behaviour, just not in the initial bundle.
+const TelemetryLab = lazy(() =>
+  import('./TelemetryLab').then((m) => ({ default: m.TelemetryLab }))
+);
+const OnlineHubModal = lazy(() =>
+  import('./OnlineHubModal').then((m) => ({ default: m.OnlineHubModal }))
+);
 import {
   LeaderboardEntry,
   OnlineRoomState,
@@ -124,6 +137,10 @@ export const GameUI: React.FC<GameUIProps> = ({
 
   // Online Hub Modal & Regional Profile State
   const [onlineHubOpen, setOnlineHubOpen] = useState(false);
+  const [onlineHubEverOpened, setOnlineHubEverOpened] = useState(false);
+  React.useEffect(() => {
+    if (onlineHubOpen) setOnlineHubEverOpened(true);
+  }, [onlineHubOpen]);
   const [onlineHubTab, setOnlineHubTab] = useState<'leaderboard' | 'multiplayer'>('leaderboard');
   const [playerRegion, setPlayerRegion] = useState<string>(() => {
     try {
@@ -824,8 +841,10 @@ export const GameUI: React.FC<GameUIProps> = ({
       id="game-dashboard-ui"
     >
       {/* ONLINE RANKING, GHOST CHALLENGES & MULTIPLAYER ROOMS MODAL */}
-      <OnlineHubModal
-        isOpen={onlineHubOpen}
+      {onlineHubEverOpened && (
+        <Suspense fallback={null}>
+          <OnlineHubModal
+            isOpen={onlineHubOpen}
         initialTab={onlineHubTab}
         tracks={tracks}
         selectedTrack={selectedTrack}
@@ -851,7 +870,9 @@ export const GameUI: React.FC<GameUIProps> = ({
         onStartGhostChallenge={handleStartGhostChallenge}
         onOnlineRoomDrawingStart={handleOnlineRoomDrawingStart}
         onOnlineRoomRaceStart={handleOnlineRoomRaceStart}
-      />
+          />
+        </Suspense>
+      )}
 
       {/* COMPACT HEADER / NAV PANEL */}
       <div className="flex flex-wrap items-center justify-between bg-slate-900 border border-slate-800 rounded-xl shadow-md px-3 py-2 sm:px-4 sm:py-2.5 gap-2">
@@ -1945,13 +1966,21 @@ export const GameUI: React.FC<GameUIProps> = ({
       {/* PHASE 4: RACE RESULTS & ACADEMIC TELEMETRY LAB */}
       {phase === 'results' && raceResults && (
         resultsTab === 'telemetry' ? (
-          <TelemetryLab
-            track={selectedTrack}
-            players={players}
-            results={raceResults}
-            telemetries={useGameStore.getState().telemetries}
-            onClose={() => setResultsTab('podium')}
-          />
+          <Suspense
+            fallback={
+              <div className="flex flex-col items-center justify-center gap-2 bg-slate-900 border border-slate-800 p-6 rounded-xl text-slate-400 text-sm">
+                Cargando el laboratorio de telemetría…
+              </div>
+            }
+          >
+            <TelemetryLab
+              track={selectedTrack}
+              players={players}
+              results={raceResults}
+              telemetries={useGameStore.getState().telemetries}
+              onClose={() => setResultsTab('podium')}
+            />
+          </Suspense>
         ) : (
           <div className="flex flex-col gap-3 animate-fadeIn">
             <div className="flex flex-col gap-3 bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-xl shadow-lg">

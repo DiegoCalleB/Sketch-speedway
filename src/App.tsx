@@ -1,10 +1,21 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { useGameStore, CAR_STATS } from './store/gameStore';
 import { TRACKS } from './utils/tracks';
-import { GameCanvas } from './components/GameCanvas';
 import { GameUI } from './components/GameUI';
 import { OfflineIndicator } from './components/PWAControls';
 import { audio } from './utils/audio';
+
+// Code-splitting (Fase 6): GameCanvas is the ONLY entry point to three.js /
+// R3F / drei in the whole graph (verified: `three` is imported solely by
+// GameCanvas and components/ThreeGame/*), and it only mounts in the
+// drawing/racing phases. Loading it lazily keeps the whole 3D stack out of
+// the first paint: the menu boots without it, and entering a race downloads
+// the chunk behind this Suspense fallback — after which GameCanvas' own
+// SceneWarmupGate takes over exactly as before (the gate lives INSIDE the
+// chunk, so the split cannot leave it without a compiled scene).
+const GameCanvas = lazy(() =>
+  import('./components/GameCanvas').then((m) => ({ default: m.GameCanvas }))
+);
 
 export default function App() {
   const {
@@ -75,20 +86,39 @@ export default function App() {
         />
 
         {(phase === 'drawing' || phase === 'racing') && (
-          <GameCanvas
-            track={selectedTrack}
-            players={players}
-            carStats={CAR_STATS}
-            activePlayerIndex={activePlayerIndex}
-            phase={phase === 'drawing' ? 'drawing' : 'racing'}
-            onPathDrawn={setDrawnPath}
-            onStartRace={() => setPhase('racing')}
-            onRaceFinished={(results) => {
-              setRaceResults(results);
-              setPhase('results');
-            }}
-            onRestart={handleRestart}
-          />
+          <Suspense
+            fallback={
+              <div
+                className="w-full flex flex-col items-center justify-center gap-3 rounded-xl border border-slate-800 bg-slate-950 py-16"
+                aria-live="polite"
+              >
+                <div className="text-[10px] sm:text-xs font-mono font-bold tracking-[0.3em] text-cyan-400 uppercase">
+                  Draw Race
+                </div>
+                <div className="text-white font-extrabold text-base sm:text-xl text-center px-4">
+                  {selectedTrack.name}
+                </div>
+                <div className="text-slate-400 text-xs sm:text-sm">
+                  Cargando el circuito…
+                </div>
+              </div>
+            }
+          >
+            <GameCanvas
+              track={selectedTrack}
+              players={players}
+              carStats={CAR_STATS}
+              activePlayerIndex={activePlayerIndex}
+              phase={phase === 'drawing' ? 'drawing' : 'racing'}
+              onPathDrawn={setDrawnPath}
+              onStartRace={() => setPhase('racing')}
+              onRaceFinished={(results) => {
+                setRaceResults(results);
+                setPhase('results');
+              }}
+              onRestart={handleRestart}
+            />
+          </Suspense>
         )}
 
         {/* Footer credits removed from the menu shell: every pixel of the

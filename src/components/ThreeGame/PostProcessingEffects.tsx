@@ -14,6 +14,15 @@ interface PostProcessingEffectsProps {
   phase?: 'drawing' | 'racing';
   focusSpeed?: number;
   isMobile?: boolean;
+  /**
+   * Frame-budget tier from the quality governor (Fase 6):
+   * - 'full': EffectComposer MSAA×4 + bloom + OutputPass + CAS optics (desktop default).
+   * - 'reduced': composer with RenderPass + OutputPass only — no bloom, no CAS.
+   * - 'direct': no composer at all; the two-layer direct render used on mobile.
+   * Tier changes rebuild the composer, so the governor only applies them at
+   * safe moments (gate up, phase change, lap boundary, stroke end).
+   */
+  postTier?: 'full' | 'reduced' | 'direct';
 }
 
 // Detect software WebGL (SwiftShader / llvmpipe) to skip expensive multi-pass bloom on CPU renderers
@@ -116,7 +125,8 @@ const MotorsportOpticsShader = {
 export const PostProcessingEffects: React.FC<PostProcessingEffectsProps> = ({
   preset,
   phase = 'racing',
-  isMobile = false
+  isMobile = false,
+  postTier = 'full'
 }) => {
   const { gl, scene, camera, size } = useThree();
   const isSoftwareGl = useMemo(() => detectSoftwareGl(gl), [gl]);
@@ -127,7 +137,10 @@ export const PostProcessingEffects: React.FC<PostProcessingEffectsProps> = ({
     // On mobile GPUs (Android Adreno/Mali & iOS WebGL) or software GL, HalfFloatType + MSAA or EffectComposer FBOs
     // can silently fail completeness checks and render Layer 0 (the road & world) pitch black!
     // Using UnsignedByteType with safe capability checks guarantees 100% visible, razor-sharp 3D road on all devices.
-    if (isSoftwareGl || isMobile) return null;
+    // The governor's 'direct' tier takes the same safe path on any device.
+    if (isSoftwareGl || isMobile || postTier === 'direct') return null;
+    bloomPassRef.current = null;
+    opticsPassRef.current = null;
 
     try {
       const pixelRatio = gl.getPixelRatio();
@@ -148,6 +161,16 @@ export const PostProcessingEffects: React.FC<PostProcessingEffectsProps> = ({
 
       const renderPass = new RenderPass(scene, camera);
       comp.addPass(renderPass);
+
+      if (postTier === 'reduced') {
+        // Reduced tier (Fase 6): keep the composer's color pipeline
+        // (OutputPass handles tone mapping / color space) but drop the two
+        // expensive passes — multi-blur bloom and the 9-texel CAS optics.
+        const outputPass = new OutputPass();
+        outputPass.renderToScreen = true;
+        comp.addPass(outputPass);
+        return comp;
+      }
 
       // Selective World-Only Bloom (never bleeds onto cars on Layer 1)
       const bloomPass = new UnrealBloomPass(
@@ -173,7 +196,7 @@ export const PostProcessingEffects: React.FC<PostProcessingEffectsProps> = ({
     } catch {
       return null;
     }
-  }, [gl, scene, camera, isSoftwareGl, isMobile]);
+  }, [gl, scene, camera, isSoftwareGl, isMobile, postTier]);
 
   useEffect(() => {
     if (!worldComposer) return;

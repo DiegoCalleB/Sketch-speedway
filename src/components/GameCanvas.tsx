@@ -44,6 +44,16 @@ import {
   type StrokeFailureKind
 } from '../utils/forgivingDraw';
 import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
+import {
+  createGovernorState,
+  effectiveDpr,
+  qualityForLevel,
+  stepGovernor,
+  updateFrameEma,
+  type GovernorState,
+  type QualityDevice,
+  type QualityLevel
+} from '../utils/qualityGovernor';
 import { audio } from '../utils/audio';
 import { haptics } from '../utils/haptics';
 import {
@@ -228,6 +238,44 @@ const SceneWarmupGate: React.FC<{
   return null;
 };
 
+interface GovernorMeterState {
+  emaMs: number;
+  lastTs: number;
+  state: GovernorState;
+}
+
+// ---------------------------------------------------------------------------
+// FrameGovernorMeter (Fase 6) — feeds the pure quality governor with a
+// frame-time EMA measured inside the Canvas, so it covers BOTH phases (the
+// old particle governor only ever ran inside the racing simulation loop,
+// yet the top-down drawing view is the most expensive frame in the game).
+// Priority 0: it runs before PostProcessingEffects (priority 1) renders, and
+// it only writes refs — a new target level is applied by GameCanvas at safe
+// moments, never from here.
+// ---------------------------------------------------------------------------
+const FrameGovernorMeter: React.FC<{
+  meterRef: { current: GovernorMeterState };
+  onTarget: (level: QualityLevel) => void;
+}> = ({ meterRef, onTarget }) => {
+  const targetRef = useRef(onTarget);
+  targetRef.current = onTarget;
+  useFrame(() => {
+    const m = meterRef.current;
+    const now = performance.now();
+    if (m.lastTs > 0) {
+      m.emaMs = updateFrameEma(m.emaMs, now - m.lastTs);
+      const next = stepGovernor(m.state, m.emaMs, now);
+      if (next !== m.state) {
+        const levelChanged = next.level !== m.state.level;
+        m.state = next;
+        if (levelChanged) targetRef.current(next.level);
+      }
+    }
+    m.lastTs = now;
+  });
+  return null;
+};
+
 interface GameCanvasProps {
   track: Track;
   players: Player[];
@@ -312,6 +360,41 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       : 2048
   );
 
+  // --- Frame-budget governor (Fase 6): DPR cap + post-processing tiers ---
+  // The pure stepGovernor (utils/qualityGovernor) watches the frame EMA fed
+  // by FrameGovernorMeter and produces a TARGET level with hysteresis. The
+  // target is only APPLIED at safe moments — loading gate up, phase change
+  // (drawing ↔ racing), lap boundary, stroke end — so a DPR realloc or a
+  // post-composer rebuild never lands mid-curve or mid-stroke. The older
+  // particle/rain scaling above stays as-is: it is gradual and invisible,
+  // while DPR/post changes are step changes and need the safe moments.
+  // Mobile starts from a prudent budget: 'high' already caps DPR at 1.5.
+  const governorDevice: QualityDevice = isMobileDevice ? 'mobile' : 'desktop';
+  const governorMeterRef = useRef<GovernorMeterState>({
+    emaMs: 16.67,
+    lastTs: 0,
+    state: createGovernorState(typeof performance !== 'undefined' ? performance.now() : 0)
+  });
+  const [appliedQuality, setAppliedQuality] = useState<QualityLevel>('high');
+  const appliedQualityRef = useRef<QualityLevel>('high');
+  const pendingQualityRef = useRef<QualityLevel>('high');
+  const applyPendingQuality = useCallback(() => {
+    if (pendingQualityRef.current !== appliedQualityRef.current) {
+      appliedQualityRef.current = pendingQualityRef.current;
+      setAppliedQuality(pendingQualityRef.current);
+    }
+  }, []);
+  const applyPendingQualityRef = useRef(applyPendingQuality);
+  applyPendingQualityRef.current = applyPendingQuality;
+  const handleGovernorTarget = useCallback((level: QualityLevel) => {
+    pendingQualityRef.current = level;
+  }, []);
+  const [devicePixelRatio] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  );
+  const canvasDpr = effectiveDpr(appliedQuality, governorDevice, devicePixelRatio);
+  const postTier = qualityForLevel(appliedQuality, governorDevice).postTier;
+
   // 3D TV Broadcast Replay states
   const isReplaying = useGameStore((s) => s.isReplaying);
   const [isReplayPaused, setIsReplayPaused] = useState(false);
@@ -373,6 +456,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const t = setTimeout(() => setShowLoadOverlay(false), 420);
     return () => clearTimeout(t);
   }, [sceneReady]);
+
+  // Governor safe moments (Fase 6): apply a pending quality target when the
+  // loading gate is up (scene not ready yet) or when the phase flips. Lap
+  // boundaries (simulation loop) and stroke ends (pointer up) call
+  // applyPendingQuality directly.
+  useEffect(() => {
+    applyPendingQuality();
+  }, [phase, sceneReady, applyPendingQuality]);
 
   const svgTrackGroupRef = useRef<SVGGElement>(null);
   const raceSessionIdRef = useRef(0);
@@ -924,6 +1015,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     let lapSum = 0;
     for (let i = 0; i < carsStateRef.current.length; i++) {
       lapSum += carsStateRef.current[i].lap || 1;
+    }
+    // Governor safe moment (Fase 6): a lap boundary is a natural cut — apply
+    // any pending DPR/post target here instead of mid-lap.
+    if (lapSum !== lastHudLapSumRef.current) {
+      applyPendingQualityRef.current();
     }
     if (
       simulationTickRef.current % 4 === 0 ||
@@ -1772,6 +1868,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
     activePointerIdRef.current = null;
     audio.stopDrawingEngine();
+    // Governor safe moment (Fase 6): the stroke just ended — apply any
+    // pending DPR/post target now, never mid-stroke.
+    applyPendingQualityRef.current();
     if (!isDrawing) return;
     setIsDrawing(false);
 
@@ -2459,7 +2558,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         <Canvas
           key={canvasResetKey}
           shadows
-          dpr={[1, 2]}
+          dpr={canvasDpr}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
           onCreated={({ gl }) => {
             setSceneBuilt(true);
@@ -2597,7 +2696,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             phase={phase}
             focusSpeed={activeCarObj ? Math.hypot(activeCarObj.vx, activeCarObj.vy) : 0}
             isMobile={isMobileDevice}
+            postTier={postTier}
           />
+
+          <FrameGovernorMeter meterRef={governorMeterRef} onTarget={handleGovernorTarget} />
 
           <SceneWarmupGate
             key={sceneLoadKey}
