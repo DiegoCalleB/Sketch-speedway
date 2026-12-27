@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceResultItem, PlayerTelemetry, LightingPreset, WeatherCondition } from '../types';
 import { TRACKS } from '../utils/tracks';
+import { loadSetup } from '../utils/progress';
 
 export interface CarLiveryOption {
   id: string;
@@ -118,13 +119,17 @@ function initialTrack(): Track {
   return TRACKS.find((t) => t.id === 'oval') || TRACKS[0];
 }
 
+// Resume the last configuration the player actually used (mode, laps,
+// light, weather) — persisted by GameUI under drawrace_f1_setup_v1.
+const savedSetup = loadSetup();
+
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
   selectedTrack: initialTrack(),
-  gameMode: 'ai',
-  totalLaps: 3,
-  lightingPreset: 'day',
-  weather: 'dry',
+  gameMode: savedSetup.gameMode ?? 'ai',
+  totalLaps: savedSetup.totalLaps ?? 3,
+  lightingPreset: savedSetup.lightingPreset ?? 'day',
+  weather: savedSetup.weather ?? 'dry',
   players: [],
   activePlayerIndex: 0,
   raceResults: null,
