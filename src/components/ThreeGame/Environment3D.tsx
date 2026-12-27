@@ -4,6 +4,18 @@ import * as THREE from 'three';
 import { Track, Player, RaceCarState, WeatherCondition } from '../../types';
 import { getTrackBankingProfile, getTrackSurfaceInfo } from '../../utils/tracks';
 import { LightingPreset } from './SceneAtmosphere';
+import {
+  TREE_PART_SPECS,
+  TREE_PART_KINDS,
+  buildTreePartLocals,
+  composeTreeInstanceMatrix,
+  getTreeSway,
+  buildMountainPeaks,
+  buildSkylineBuildings,
+  chainMatrix,
+  TreePartKind,
+  TreePartLocal
+} from '../../utils/envInstances';
 
 interface Environment3DProps {
   track: Track;
@@ -14,6 +26,7 @@ interface Environment3DProps {
 }
 
 const _grassNormalScale = new THREE.Vector2(1.35, 1.35);
+const _swayMatrix = new THREE.Matrix4();
 
 // Next-Gen 1024x1024 PBR Countryside Grass Albedo + Tangent Normal Map + Sunlit Dew Roughness Map
 const createNaturalTerrainMaps = (maxAnisotropy: number, preset: LightingPreset) => {
@@ -377,7 +390,6 @@ export const Environment3D: React.FC<Environment3DProps> = ({
 }) => {
   const { gl } = useThree();
   const maxAnisotropy = Math.min(8, gl.capabilities.getMaxAnisotropy());
-  const treesGroupRef = useRef<THREE.Group>(null);
   const flagsGroupRef = useRef<THREE.Group>(null);
   const heliGroupRef = useRef<THREE.Group>(null);
   const heliRotorRef = useRef<THREE.Mesh>(null);
@@ -420,7 +432,8 @@ export const Environment3D: React.FC<Environment3DProps> = ({
     board100Tex,
     board50Tex,
     jumbotronSurface,
-    staticTrees,
+    treeList,
+    treeParts,
     staticGrandstands,
     staticDecorations,
     brakeBoards,
@@ -475,133 +488,10 @@ export const Environment3D: React.FC<Environment3DProps> = ({
 
     const isNightOrSunset = lightingPreset === 'night' || lightingPreset === 'sunset';
 
-    // 1. Multi-Cluster Realistic Organic Trees (Pines, Mediterranean Oaks & Arched Vice Palm Trees)
-    const trees = (track.trees || []).map((tree, idx) => {
-      const isPine = tree.type === 'pine';
-      const isPalm = idx % 3 === 0;
-      const scaleVar = 0.88 + ((idx * 17) % 30) / 100;
-      const rotZ = ((idx * 53) % 360) * (Math.PI / 180);
-      const sz = tree.size * scaleVar;
-
-      return (
-        <group key={`tree-${idx}`} position={[tree.x, 500 - tree.y, 0]} rotation={[0, 0, rotZ]}>
-          <mesh position={[0, 0, 0.08]}>
-            <circleGeometry args={[sz * 0.5, 12]} />
-            <meshBasicMaterial color="#0a1409" transparent opacity={0.42} depthWrite={false} />
-          </mesh>
-          <mesh
-            position={[0, 0, sz * (isPalm ? 0.4 : 0.24)]}
-            rotation={[Math.PI / 2, isPalm ? 0.08 : 0, 0]}
-            castShadow
-            receiveShadow
-          >
-            <cylinderGeometry
-              args={[sz * (isPalm ? 0.042 : 0.06), sz * (isPalm ? 0.09 : 0.11), sz * (isPalm ? 0.8 : 0.48), 7]}
-            />
-            <meshStandardMaterial color={isPalm ? '#634832' : '#4a3322'} roughness={0.94} />
-          </mesh>
-
-          {isPalm ? (
-            /* GTA VI Vice Coast Arched 3-Segment Palm Frond Crown + Coconuts */
-            <group position={[sz * 0.04, 0, sz * 0.8]}>
-              {[0, 1, 2].map((cIdx) => {
-                const cAng = (cIdx / 3) * Math.PI * 2;
-                return (
-                  <mesh
-                    key={`coco-${cIdx}`}
-                    position={[Math.cos(cAng) * sz * 0.06, Math.sin(cAng) * sz * 0.06, -sz * 0.05]}
-                  >
-                    <sphereGeometry args={[sz * 0.048, 6, 6]} />
-                    <meshStandardMaterial color="#5c3d1e" roughness={0.86} />
-                  </mesh>
-                );
-              })}
-              {[0, 1, 2, 3, 4, 5, 6, 7].map((fIdx) => {
-                const fAng = (fIdx / 8) * Math.PI * 2;
-                const upper = fIdx % 2 === 0;
-                return (
-                  <group key={`frond-${fIdx}`} rotation={[0, 0, fAng]}>
-                    <mesh
-                      position={[sz * 0.18, 0, upper ? sz * 0.04 : -sz * 0.02]}
-                      rotation={[0, upper ? 0.18 : 0.34, 0]}
-                      castShadow
-                    >
-                      <boxGeometry args={[sz * 0.38, sz * 0.13, 0.12]} />
-                      <meshStandardMaterial color={upper ? '#3d833a' : '#2d682d'} roughness={0.74} />
-                    </mesh>
-                    <mesh
-                      position={[sz * 0.42, 0, upper ? -sz * 0.08 : -sz * 0.16]}
-                      rotation={[0, upper ? 0.62 : 0.78, 0]}
-                      castShadow
-                    >
-                      <boxGeometry args={[sz * 0.28, sz * 0.095, 0.09]} />
-                      <meshStandardMaterial color={upper ? '#4a9442' : '#357433'} roughness={0.76} />
-                    </mesh>
-                    <mesh
-                      position={[sz * 0.56, 0, upper ? -sz * 0.24 : -sz * 0.32]}
-                      rotation={[0, 1.08, 0]}
-                    >
-                      <boxGeometry args={[sz * 0.18, sz * 0.055, 0.07]} />
-                      <meshStandardMaterial color="#539e48" roughness={0.78} />
-                    </mesh>
-                  </group>
-                );
-              })}
-            </group>
-          ) : isPine ? (
-            <group position={[0, 0, sz * 0.44]}>
-              <mesh position={[0, 0, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
-                <coneGeometry args={[sz * 0.44, sz * 0.62, 8]} />
-                <meshStandardMaterial color="#1b3a22" roughness={0.88} />
-              </mesh>
-              <mesh position={[0, 0, sz * 0.28]} rotation={[Math.PI / 2, 0, 0.4]} castShadow receiveShadow>
-                <coneGeometry args={[sz * 0.35, sz * 0.52, 8]} />
-                <meshStandardMaterial color="#244b2a" roughness={0.85} />
-              </mesh>
-              <mesh position={[0, 0, sz * 0.52]} rotation={[Math.PI / 2, 0, 0.8]} castShadow>
-                <coneGeometry args={[sz * 0.24, sz * 0.42, 8]} />
-                <meshStandardMaterial color="#316136" roughness={0.82} />
-              </mesh>
-              <mesh position={[0, 0, sz * 0.70]} rotation={[Math.PI / 2, 0, 1.2]} castShadow>
-                <coneGeometry args={[sz * 0.13, sz * 0.28, 7]} />
-                <meshStandardMaterial color="#3d733f" roughness={0.80} />
-              </mesh>
-            </group>
-          ) : (
-            /* Sculpted Multi-Lobe Mediterranean Oak Canopy with Sunlit Crown & Shaded Understory */
-            <group position={[0, 0, sz * 0.46]}>
-              {/* Deep Shaded Lower Understory Boughs */}
-              <mesh position={[-sz * 0.14, -sz * 0.12, -sz * 0.04]} scale={[1.15, 1.05, 0.78]} castShadow receiveShadow>
-                <dodecahedronGeometry args={[sz * 0.26, 1]} />
-                <meshStandardMaterial color="#1f3b1d" roughness={0.92} flatShading />
-              </mesh>
-              <mesh position={[sz * 0.15, sz * 0.11, -sz * 0.02]} scale={[1.1, 1.0, 0.80]} castShadow receiveShadow>
-                <dodecahedronGeometry args={[sz * 0.25, 1]} />
-                <meshStandardMaterial color="#254422" roughness={0.90} flatShading />
-              </mesh>
-              {/* Mid-Tier Asymmetric Foliage Lobes */}
-              <mesh position={[-sz * 0.18, sz * 0.14, sz * 0.12]} scale={[1.05, 1.12, 0.88]} castShadow receiveShadow>
-                <dodecahedronGeometry args={[sz * 0.23, 1]} />
-                <meshStandardMaterial color="#31582a" roughness={0.86} flatShading />
-              </mesh>
-              <mesh position={[sz * 0.18, -sz * 0.12, sz * 0.14]} scale={[1.12, 0.96, 0.86]} castShadow receiveShadow>
-                <dodecahedronGeometry args={[sz * 0.24, 1]} />
-                <meshStandardMaterial color="#3b6730" roughness={0.84} flatShading />
-              </mesh>
-              <mesh position={[0, -sz * 0.16, sz * 0.16]} scale={[1.0, 1.08, 0.84]} castShadow>
-                <dodecahedronGeometry args={[sz * 0.21, 1]} />
-                <meshStandardMaterial color="#457435" roughness={0.83} flatShading />
-              </mesh>
-              {/* Sunlit Warm-Olive Upper Crown */}
-              <mesh position={[sz * 0.05, sz * 0.06, sz * 0.28]} scale={[1.06, 0.98, 0.82]} castShadow>
-                <dodecahedronGeometry args={[sz * 0.20, 1]} />
-                <meshStandardMaterial color="#55843c" roughness={0.80} flatShading />
-              </mesh>
-            </group>
-          )}
-        </group>
-      );
-    });
+    // 1. Árboles (Fase 7: instanciados — las matrices salen de envInstances,
+    // réplica exacta de la jerarquía JSX anterior: palmeras/pinos/robles)
+    const treeList = track.trees || [];
+    const treeParts = buildTreePartLocals(treeList);
 
     // 2. Architectural F1 Terraced Grandstands & Pit Complex with Cantilever Canopies & Illuminated VIP Lounges
     const grandstands = (track.grandstands || []).map((gs, idx) => {
@@ -704,7 +594,7 @@ export const Environment3D: React.FC<Environment3DProps> = ({
     const inner = track.innerBoundary;
     const len = Math.min(outer.length, inner.length);
     const boards: React.ReactNode[] = [];
-    const towers: React.ReactNode[] = [];
+    const towers: { x: number; y: number; rotZ: number }[] = [];
     const screens: React.ReactNode[] = [];
     let lastBoardIdx = -99;
 
@@ -752,48 +642,7 @@ export const Environment3D: React.FC<Environment3DProps> = ({
         const ty = oPt.y + (dy / dLen) * 34;
         const aimAngle = Math.atan2(iPt.y - oPt.y, iPt.x - oPt.x);
 
-        towers.push(
-          <group
-            key={`floodlight-tower-${i}`}
-            position={[tx, 500 - ty, 0]}
-            rotation={[0, 0, -aimAngle]}
-          >
-            <mesh position={[0, 0, 16]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-              <cylinderGeometry args={[0.45, 0.9, 32, 6]} />
-              <meshStandardMaterial color="#475569" roughness={0.38} metalness={0.82} />
-            </mesh>
-            <group position={[1.8, 0, 31.5]} rotation={[0, 0.45, 0]}>
-              <mesh castShadow>
-                <boxGeometry args={[1.4, 7.8, 3.2]} />
-                <meshStandardMaterial color="#1e293b" roughness={0.4} metalness={0.7} />
-              </mesh>
-              <mesh position={[0.76, 0, 0]}>
-                <boxGeometry args={[0.15, 7.2, 2.6]} />
-                <meshStandardMaterial
-                  color="#fffbeb"
-                  emissive={lightingPreset === 'night' ? '#e0f2fe' : '#fef3c7'}
-                  emissiveIntensity={
-                    lightingPreset === 'night' ? 9.5 : lightingPreset === 'sunset' ? 5.8 : 1.0
-                  }
-                />
-              </mesh>
-              {/* Volumetric Atmospheric Light Beam Cone in Night & Sunset GP */}
-              {isNightOrSunset && (
-                <mesh position={[20, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-                  <coneGeometry args={[14.5, 42, 16, 1, true]} />
-                  <meshBasicMaterial
-                    color={lightingPreset === 'night' ? '#bae6fd' : '#fef3c7'}
-                    transparent
-                    opacity={lightingPreset === 'night' ? 0.085 : 0.04}
-                    blending={THREE.AdditiveBlending}
-                    depthWrite={false}
-                    side={THREE.DoubleSide}
-                  />
-                </mesh>
-              )}
-            </group>
-          </group>
-        );
+        towers.push({ x: tx, y: 500 - ty, rotZ: -aimAngle });
       }
 
       // Giant Trackside LED Broadcast Jumbotron Screens
@@ -840,120 +689,11 @@ export const Environment3D: React.FC<Environment3DProps> = ({
       }
     }
 
-    // 4. Multi-Layered Sculpted Alpine Horizon Mountain Range (Granite Ridges + Snow Caps + Forested Foothills)
-    const peaks: React.ReactNode[] = [];
-    const mountainRingCount = 30;
-    for (let m = 0; m < mountainRingCount; m++) {
-      const ang = (m / mountainRingCount) * Math.PI * 2;
-      // Leave coastal ocean opening along the south-east arc for the shimmering marina bay!
-      if (ang > 4.15 && ang < 5.65) continue;
-      const dist = 920 + ((m * 137) % 280);
-      const mx = 400 + Math.cos(ang) * dist;
-      const my = 250 + Math.sin(ang) * (dist * 0.85);
-      const radius = 155 + ((m * 73) % 135);
-      const height = 150 + ((m * 89) % 185);
-      const hasSnowCap = height > 235;
-      const foothillDist = dist - 220;
-      const fx = 400 + Math.cos(ang + 0.05) * foothillDist;
-      const fy = 250 + Math.sin(ang + 0.05) * (foothillDist * 0.85);
+    // 4. Montañas del horizonte (Fase 7: instanciadas — datos de envInstances)
+    const peaks = buildMountainPeaks();
 
-      peaks.push(
-        <group key={`mountain-peak-${m}`}>
-          {/* Main Alpine Massif */}
-          <mesh
-            position={[mx, my, height * 0.42 - 12]}
-            rotation={[Math.PI / 2, (m * 0.7) % Math.PI, 0]}
-          >
-            <coneGeometry args={[radius, height, 7]} />
-            <meshStandardMaterial
-              color={
-                lightingPreset === 'sunset'
-                  ? '#334155'
-                  : lightingPreset === 'night'
-                    ? '#0f172a'
-                    : '#364938'
-              }
-              roughness={0.93}
-              metalness={0.05}
-              flatShading
-            />
-          </mesh>
-          {/* Upper Granite / Snow Summit Cap */}
-          {hasSnowCap && (
-            <mesh
-              position={[mx, my, height * 0.74 - 10]}
-              rotation={[Math.PI / 2, (m * 0.7) % Math.PI, 0]}
-            >
-              <coneGeometry args={[radius * 0.36, height * 0.36, 7]} />
-              <meshStandardMaterial
-                color={
-                  lightingPreset === 'sunset'
-                    ? '#fed7aa'
-                    : lightingPreset === 'night'
-                      ? '#475569'
-                      : '#e2e8f0'
-                }
-                roughness={0.78}
-                flatShading
-              />
-            </mesh>
-          )}
-          {/* Forested Mid-Distance Foothill Ridge */}
-          <mesh
-            position={[fx, fy, height * 0.18 - 10]}
-            rotation={[Math.PI / 2, (m * 1.1) % Math.PI, 0]}
-          >
-            <dodecahedronGeometry args={[radius * 0.56, 1]} />
-            <meshStandardMaterial
-              color={
-                lightingPreset === 'sunset'
-                  ? '#293b2b'
-                  : lightingPreset === 'night'
-                    ? '#0b1710'
-                    : '#2b4728'
-              }
-              roughness={0.95}
-              flatShading
-            />
-          </mesh>
-        </group>
-      );
-    }
-
-    // 5. Distant Vice / Miami / Monte-Carlo Glass High-Rise Skyline along the North-East Coastal Ridge
-    const skyline: React.ReactNode[] = [];
-    for (let s = 0; s < 18; s++) {
-      const bx = 520 + s * 44 + ((s * 29) % 24);
-      const by = 690 + ((s * 53) % 90);
-      const bw = 20 + ((s * 19) % 22);
-      const bd = 18 + ((s * 13) % 16);
-      const bh = 68 + ((s * 47) % 140);
-      skyline.push(
-        <group key={`skyline-bldg-${s}`} position={[bx, by, bh * 0.5]}>
-          <mesh>
-            <boxGeometry args={[bw, bd, bh]} />
-            <meshPhysicalMaterial
-              map={skylineTex}
-              emissiveMap={isNightOrSunset ? skylineTex : undefined}
-              emissive={isNightOrSunset ? '#ffffff' : '#000000'}
-              emissiveIntensity={lightingPreset === 'night' ? 1.15 : lightingPreset === 'sunset' ? 0.55 : 0}
-              roughness={0.18}
-              metalness={0.78}
-              clearcoat={0.8}
-            />
-          </mesh>
-          {/* Rooftop Aviation Beacon LED */}
-          <mesh position={[0, 0, bh * 0.5 + 1.2]}>
-            <sphereGeometry args={[1.1, 6, 6]} />
-            <meshStandardMaterial
-              color="#f43f5e"
-              emissive="#ff1e42"
-              emissiveIntensity={isNightOrSunset ? 8.0 : 1.0}
-            />
-          </mesh>
-        </group>
-      );
-    }
+    // 5. Skyline costero (Fase 7: instanciado — datos de envInstances)
+    const skyline = buildSkylineBuildings();
 
     // 6. Luxury Monaco / Port Hercule Marina Superyachts moored in the Southern Coastal Bay
     const yachts: React.ReactNode[] = [
@@ -1066,7 +806,8 @@ export const Environment3D: React.FC<Environment3DProps> = ({
       board100Tex: b100,
       board50Tex: b50,
       jumbotronSurface: jumboSurface,
-      staticTrees: trees,
+      treeList,
+      treeParts,
       staticGrandstands: grandstands,
       staticDecorations: decorations,
       brakeBoards: boards,
@@ -1077,6 +818,184 @@ export const Environment3D: React.FC<Environment3DProps> = ({
       marinaYachts: yachts
     };
   }, [track, maxAnisotropy, lightingPreset]);
+
+  // --- Fase 7: geometrías unitarias compartidas para las InstancedMesh del entorno ---
+  const treeGeometries = useMemo(() => {
+    const map = new Map<TreePartKind, THREE.BufferGeometry>();
+    for (const kind of TREE_PART_KINDS) {
+      const spec = TREE_PART_SPECS[kind];
+      const a = spec.geometry.args;
+      let geo: THREE.BufferGeometry;
+      switch (spec.geometry.type) {
+        case 'circle':
+          geo = new THREE.CircleGeometry(a[0], a[1]);
+          break;
+        case 'cylinder':
+          geo = new THREE.CylinderGeometry(a[0], a[1], a[2], a[3]);
+          break;
+        case 'sphere':
+          geo = new THREE.SphereGeometry(a[0], a[1], a[2]);
+          break;
+        case 'box':
+          geo = new THREE.BoxGeometry(a[0], a[1], a[2]);
+          break;
+        case 'cone':
+          geo = new THREE.ConeGeometry(a[0], a[1], a[2]);
+          break;
+        default:
+          geo = new THREE.DodecahedronGeometry(a[0], a[1]);
+      }
+      map.set(kind, geo);
+    }
+    return map;
+  }, []);
+
+  const envGeometries = useMemo(
+    () => ({
+      towerPole: new THREE.CylinderGeometry(0.45, 0.9, 32, 6),
+      towerHead: new THREE.BoxGeometry(1.4, 7.8, 3.2),
+      towerLamp: new THREE.BoxGeometry(0.15, 7.2, 2.6),
+      towerCone: new THREE.ConeGeometry(14.5, 42, 16, 1, true),
+      mountainCone: new THREE.ConeGeometry(1, 1, 7),
+      mountainRock: new THREE.DodecahedronGeometry(1, 1),
+      skylineBox: new THREE.BoxGeometry(1, 1, 1),
+      skylineBeacon: new THREE.SphereGeometry(1.1, 6, 6)
+    }),
+    []
+  );
+
+  const treeKindGroups = useMemo(() => {
+    const groups = new Map<TreePartKind, TreePartLocal[]>();
+    for (const part of treeParts) {
+      const arr = groups.get(part.kind);
+      if (arr) arr.push(part);
+      else groups.set(part.kind, [part]);
+    }
+    return [...groups.entries()].map(([kind, items]) => ({
+      kind,
+      spec: TREE_PART_SPECS[kind],
+      items
+    }));
+  }, [treeParts]);
+
+  const treeMeshRefs = useRef(new Map<TreePartKind, THREE.InstancedMesh>());
+  const towerPoleRef = useRef<THREE.InstancedMesh>(null);
+  const towerHeadRef = useRef<THREE.InstancedMesh>(null);
+  const towerLampRef = useRef<THREE.InstancedMesh>(null);
+  const towerConeRef = useRef<THREE.InstancedMesh>(null);
+  const mountainMassifRef = useRef<THREE.InstancedMesh>(null);
+  const mountainSnowRef = useRef<THREE.InstancedMesh>(null);
+  const mountainFootRef = useRef<THREE.InstancedMesh>(null);
+  const skylineBuildingRef = useRef<THREE.InstancedMesh>(null);
+  const skylineBeaconRef = useRef<THREE.InstancedMesh>(null);
+
+  // Población de las InstancedMesh del entorno en useLayoutEffect (patrón §11/§13):
+  // las instancias existen antes del primer pintado y la puerta de carga
+  // (SceneWarmupGate) las compila y sube sus texturas antes de abrirse.
+  useLayoutEffect(() => {
+    const m = new THREE.Matrix4();
+
+    for (const g of treeKindGroups) {
+      const mesh = treeMeshRefs.current.get(g.kind);
+      if (!mesh) continue;
+      mesh.count = g.items.length;
+      g.items.forEach((item, slot) => {
+        composeTreeInstanceMatrix(treeList[item.treeIndex], item.treeIndex, item.local, { x: 0, y: 0 }, m);
+        mesh.setMatrixAt(slot, m);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+
+    const towerPoleLocal = chainMatrix([{ pos: [0, 0, 16], euler: [Math.PI / 2, 0, 0] }]);
+    const towerHeadLocal = chainMatrix([{ pos: [1.8, 0, 31.5], euler: [0, 0.45, 0] }]);
+    const towerLampLocal = chainMatrix([
+      { pos: [1.8, 0, 31.5], euler: [0, 0.45, 0] },
+      { pos: [0.76, 0, 0] }
+    ]);
+    const towerConeLocal = chainMatrix([
+      { pos: [1.8, 0, 31.5], euler: [0, 0.45, 0] },
+      { pos: [20, 0, 0], euler: [0, 0, Math.PI / 2] }
+    ]);
+    const towerParts: [React.RefObject<THREE.InstancedMesh | null>, THREE.Matrix4][] = [
+      [towerPoleRef, towerPoleLocal],
+      [towerHeadRef, towerHeadLocal],
+      [towerLampRef, towerLampLocal],
+      [towerConeRef, towerConeLocal]
+    ];
+    for (const [ref, local] of towerParts) {
+      const mesh = ref.current;
+      if (!mesh) continue;
+      mesh.count = floodlightTowers.length;
+      floodlightTowers.forEach((t, slot) => {
+        const group = chainMatrix([{ pos: [t.x, t.y, 0], euler: [0, 0, t.rotZ] }]);
+        mesh.setMatrixAt(slot, m.multiplyMatrices(group, local));
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+
+    const dummy = new THREE.Object3D();
+    const fillInstances = (
+      mesh: THREE.InstancedMesh | null,
+      items: { pos: [number, number, number]; euler: [number, number, number]; scale: [number, number, number] }[]
+    ) => {
+      if (!mesh) return;
+      mesh.count = items.length;
+      items.forEach((it, slot) => {
+        dummy.position.set(it.pos[0], it.pos[1], it.pos[2]);
+        dummy.rotation.set(it.euler[0], it.euler[1], it.euler[2]);
+        dummy.scale.set(it.scale[0], it.scale[1], it.scale[2]);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(slot, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    };
+
+    fillInstances(
+      mountainMassifRef.current,
+      mountainPeaks.map((pk) => ({
+        pos: [pk.mx, pk.my, pk.height * 0.42 - 12] as [number, number, number],
+        euler: [Math.PI / 2, pk.rotMassif, 0] as [number, number, number],
+        scale: [pk.radius, pk.height, pk.radius] as [number, number, number]
+      }))
+    );
+    fillInstances(
+      mountainSnowRef.current,
+      mountainPeaks
+        .filter((pk) => pk.hasSnowCap)
+        .map((pk) => ({
+          pos: [pk.mx, pk.my, pk.height * 0.74 - 10] as [number, number, number],
+          euler: [Math.PI / 2, pk.rotMassif, 0] as [number, number, number],
+          scale: [pk.radius * 0.36, pk.height * 0.36, pk.radius * 0.36] as [number, number, number]
+        }))
+    );
+    fillInstances(
+      mountainFootRef.current,
+      mountainPeaks.map((pk) => ({
+        pos: [pk.fx, pk.fy, pk.height * 0.18 - 10] as [number, number, number],
+        euler: [Math.PI / 2, pk.rotFoothill, 0] as [number, number, number],
+        scale: [pk.radius * 0.56, pk.radius * 0.56, pk.radius * 0.56] as [number, number, number]
+      }))
+    );
+    fillInstances(
+      skylineBuildingRef.current,
+      skylineTowers.map((b) => ({
+        pos: [b.bx, b.by, b.bh * 0.5] as [number, number, number],
+        euler: [0, 0, 0] as [number, number, number],
+        scale: [b.bw, b.bd, b.bh] as [number, number, number]
+      }))
+    );
+    fillInstances(
+      skylineBeaconRef.current,
+      skylineTowers.map((b) => ({
+        pos: [b.bx, b.by, b.bh + 1.2] as [number, number, number],
+        euler: [0, 0, 0] as [number, number, number],
+        scale: [1, 1, 1] as [number, number, number]
+      }))
+    );
+  }, [treeKindGroups, treeList, floodlightTowers, mountainPeaks, skylineTowers]);
 
   // Populate single-draw-call 3D InstancedMesh grass tufts across countryside & infield.
   // useLayoutEffect: instances must exist before first paint, not pop in after it.
@@ -1124,6 +1043,13 @@ export const Environment3D: React.FC<Environment3DProps> = ({
     board50Tex,
     jumbotronSurface
   ]);
+
+  useEffect(() => {
+    return () => {
+      treeGeometries.forEach((g) => g.dispose());
+      Object.values(envGeometries).forEach((g) => g.dispose());
+    };
+  }, [treeGeometries, envGeometries]);
 
   useFrame((state) => {
     const elapsed = state.clock.getElapsedTime();
@@ -1184,13 +1110,23 @@ export const Environment3D: React.FC<Environment3DProps> = ({
       fMesh.instanceMatrix.needsUpdate = true;
     }
 
-    if (treesGroupRef.current) {
-      treesGroupRef.current.children.forEach((treeGroup, index) => {
-        const sway = Math.sin(elapsed * 1.8 + index * 0.5) * 0.014;
-        const swayZ = Math.cos(elapsed * 1.3 + index * 0.3) * 0.012;
-        treeGroup.rotation.x = sway;
-        treeGroup.rotation.y = swayZ;
-      });
+    // Balanceo por viento de los árboles instanciados: mismas fórmulas y
+    // amplitudes que el sway por grupo anterior, aplicadas a las matrices.
+    for (const g of treeKindGroups) {
+      const mesh = treeMeshRefs.current.get(g.kind);
+      if (!mesh) continue;
+      for (let slot = 0; slot < g.items.length; slot++) {
+        const item = g.items[slot];
+        composeTreeInstanceMatrix(
+          treeList[item.treeIndex],
+          item.treeIndex,
+          item.local,
+          getTreeSway(item.treeIndex, elapsed),
+          _swayMatrix
+        );
+        mesh.setMatrixAt(slot, _swayMatrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
     }
 
     if (flagsGroupRef.current) {
@@ -1506,9 +1442,66 @@ export const Environment3D: React.FC<Environment3DProps> = ({
         </group>
       )}
 
-      {/* Distant Horizon Mountain Range & Illuminated Glass Coastal Skyline */}
-      {mountainPeaks}
-      {skylineTowers}
+      {/* Distant Horizon Mountain Range & Illuminated Glass Coastal Skyline (Fase 7: instanciados) */}
+      <instancedMesh
+        ref={mountainMassifRef}
+        args={[envGeometries.mountainCone, undefined, Math.max(1, mountainPeaks.length)]}
+      >
+        <meshStandardMaterial
+          color={lightingPreset === 'sunset' ? '#334155' : lightingPreset === 'night' ? '#0f172a' : '#364938'}
+          roughness={0.93}
+          metalness={0.05}
+          flatShading
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={mountainSnowRef}
+        args={[
+          envGeometries.mountainCone,
+          undefined,
+          Math.max(1, mountainPeaks.filter((pk) => pk.hasSnowCap).length)
+        ]}
+      >
+        <meshStandardMaterial
+          color={lightingPreset === 'sunset' ? '#fed7aa' : lightingPreset === 'night' ? '#475569' : '#e2e8f0'}
+          roughness={0.78}
+          flatShading
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={mountainFootRef}
+        args={[envGeometries.mountainRock, undefined, Math.max(1, mountainPeaks.length)]}
+      >
+        <meshStandardMaterial
+          color={lightingPreset === 'sunset' ? '#293b2b' : lightingPreset === 'night' ? '#0b1710' : '#2b4728'}
+          roughness={0.95}
+          flatShading
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={skylineBuildingRef}
+        args={[envGeometries.skylineBox, undefined, Math.max(1, skylineTowers.length)]}
+      >
+        <meshPhysicalMaterial
+          map={skylineTexture}
+          emissiveMap={isNightOrSunset ? skylineTexture : undefined}
+          emissive={isNightOrSunset ? '#ffffff' : '#000000'}
+          emissiveIntensity={lightingPreset === 'night' ? 1.15 : lightingPreset === 'sunset' ? 0.55 : 0}
+          roughness={0.18}
+          metalness={0.78}
+          clearcoat={0.8}
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={skylineBeaconRef}
+        args={[envGeometries.skylineBeacon, undefined, Math.max(1, skylineTowers.length)]}
+      >
+        <meshStandardMaterial
+          color="#f43f5e"
+          emissive="#ff1e42"
+          emissiveIntensity={isNightOrSunset ? 8.0 : 1.0}
+        />
+      </instancedMesh>
 
       {/* Illuminated Grand Prix Festival Ferris Observation Wheel on the Horizon */}
       <group position={[815, 445, 0]} rotation={[0, 0, -0.6]}>
@@ -1540,14 +1533,78 @@ export const Environment3D: React.FC<Environment3DProps> = ({
         </group>
       </group>
 
-      {/* Stadium Floodlight Towers with Volumetric Cones */}
-      {floodlightTowers}
+      {/* Stadium Floodlight Towers with Volumetric Cones (Fase 7: instanciadas) */}
+      <instancedMesh
+        key={`${track.id}-tower-pole`}
+        ref={towerPoleRef}
+        args={[envGeometries.towerPole, undefined, Math.max(1, floodlightTowers.length)]}
+        castShadow
+      >
+        <meshStandardMaterial color="#475569" roughness={0.38} metalness={0.82} />
+      </instancedMesh>
+      <instancedMesh
+        key={`${track.id}-tower-head`}
+        ref={towerHeadRef}
+        args={[envGeometries.towerHead, undefined, Math.max(1, floodlightTowers.length)]}
+        castShadow
+      >
+        <meshStandardMaterial color="#1e293b" roughness={0.4} metalness={0.7} />
+      </instancedMesh>
+      <instancedMesh
+        key={`${track.id}-tower-lamp`}
+        ref={towerLampRef}
+        args={[envGeometries.towerLamp, undefined, Math.max(1, floodlightTowers.length)]}
+      >
+        <meshStandardMaterial
+          color="#fffbeb"
+          emissive={lightingPreset === 'night' ? '#e0f2fe' : '#fef3c7'}
+          emissiveIntensity={lightingPreset === 'night' ? 9.5 : lightingPreset === 'sunset' ? 5.8 : 1.0}
+        />
+      </instancedMesh>
+      {isNightOrSunset && (
+        <instancedMesh
+          key={`${track.id}-tower-cone`}
+          ref={towerConeRef}
+          args={[envGeometries.towerCone, undefined, Math.max(1, floodlightTowers.length)]}
+        >
+          <meshBasicMaterial
+            color={lightingPreset === 'night' ? '#bae6fd' : '#fef3c7'}
+            transparent
+            opacity={lightingPreset === 'night' ? 0.085 : 0.04}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            side={THREE.DoubleSide}
+          />
+        </instancedMesh>
+      )}
 
       {/* Giant Trackside LED Broadcast Jumbotrons */}
       {jumbotrons}
 
-      {/* Organic Animated Trees & Vice Coast Palms */}
-      <group ref={treesGroupRef}>{staticTrees}</group>
+      {/* Organic Animated Trees & Vice Coast Palms (Fase 7: InstancedMesh por tipo de pieza;
+          castShadow/receiveShadow por pieza idénticos a los de las mallas individuales) */}
+      {treeKindGroups.map(({ kind, spec, items }) => (
+        <instancedMesh
+          key={`${track.id}-tree-${kind}`}
+          ref={(m: THREE.InstancedMesh | null) => {
+            if (m) treeMeshRefs.current.set(kind, m);
+            else treeMeshRefs.current.delete(kind);
+          }}
+          args={[treeGeometries.get(kind) as THREE.BufferGeometry, undefined, Math.max(1, items.length)]}
+          castShadow={spec.castShadow}
+          receiveShadow={spec.receiveShadow}
+        >
+          {kind === 'shadowDisc' ? (
+            <meshBasicMaterial color="#0a1409" transparent opacity={0.42} depthWrite={false} />
+          ) : (
+            <meshStandardMaterial
+              color={spec.color}
+              roughness={spec.roughness}
+              flatShading={spec.flatShading ?? false}
+            />
+          )}
+        </instancedMesh>
+      ))}
 
       {/* Pit Complex & Terraced Spectator Grandstands */}
       {staticGrandstands}
