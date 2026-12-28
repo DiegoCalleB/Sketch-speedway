@@ -1,5 +1,5 @@
-import type { Point, Track } from '../types';
-import { checkSegmentCrossing, distToSegment } from './tracks';
+import type { Point, Track, TrackPoint } from '../types';
+import { checkSegmentCrossing, distToSegment, segToSegDistance } from './tracks';
 
 /**
  * Dibujo indulgente (Fase 3 del plan b):
@@ -26,6 +26,36 @@ export const FINISH_AUTOCOMPLETE_DISTANCE = 65;
 export const FINISH_DIRECTION_LOOKBACK = 40;
 /** Coseno mínimo de la dirección de llegada: por debajo, el cruce es al revés. */
 export const FINISH_DIRECTION_MIN_COS = -0.2;
+/**
+ * Tolerancia de proximidad segmento-puerta (unidades del mundo): un tramo
+ * del trazo «cruza» una puerta si la roza a esta distancia o menos, aunque
+ * no la intersecte exactamente. Motivo medido (2026-12-28): los puntos del
+ * trazo van pinzados al corredor, pero el SEGMENTO entre dos puntos corta
+ * la curva por dentro (efecto cuerda); un polígono manuscrito plausible
+ * pegado al interior del Óvalo pasaba a 11,4–12,2 uds de la punta de S1
+ * sin validarla, y un recorte fuerte con pinzado, a 15,7. La puerta solo
+ * sobresale 14 uds del borde de pista (≈6,3 px en un móvil de 360 px):
+ * menos de lo que un dedo puede garantizar dibujando rápido. 20 uds
+ * (≈9 px a 360 px) cubre el efecto cuerda con margen y sigue muy por
+ * debajo de un salto de puerta real (el atajo por el infield pasa a
+ * 25,9 uds de S2 y a 228 de S3, y sigue fallando).
+ */
+export const GATE_CROSS_TOLERANCE = 20;
+
+/**
+ * ¿Cruza el tramo p1→p2 la puerta dada? Vale la intersección exacta o
+ * pasar a GATE_CROSS_TOLERANCE o menos de cualquier punto del segmento
+ * de la puerta (esto subsume el antiguo «vértice a menos de 12 uds»).
+ */
+export function strokeSegmentCrossesGate(
+  p1: TrackPoint,
+  p2: TrackPoint,
+  gate: { p1: TrackPoint; p2: TrackPoint }
+): boolean {
+  if (checkSegmentCrossing(p1, p2, gate)) return true;
+  return segToSegDistance(p1, p2, gate.p1, gate.p2) <= GATE_CROSS_TOLERANCE;
+}
+
 /** Distancia mínima (unidades del circuito) que retira un DESHACER sin checkpoints. */
 export const UNDO_STRETCH_MIN_DISTANCE = 90;
 /** Un DESHACER sin checkpoints nunca retira más de esta fracción del trazo. */
@@ -70,7 +100,7 @@ export function scanCheckpoints(
     const p2 = points[i];
     while (crossed < track.checkpoints.length) {
       const cp = track.checkpoints[crossed];
-      if (checkSegmentCrossing(p1, p2, cp) || distToSegment(p2, cp.p1, cp.p2).dist < 12) {
+      if (strokeSegmentCrossesGate(p1, p2, cp)) {
         crossed++;
         lastCrossIdx = i;
       } else {

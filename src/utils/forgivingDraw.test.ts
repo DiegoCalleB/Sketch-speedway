@@ -5,11 +5,19 @@ import {
   scanCheckpoints,
   undoLastSegment,
   strokeFailureMessage,
+  strokeSegmentCrossesGate,
   finishApproachVector,
   finishCrossingCos,
   MIN_STROKE_POINTS,
-  FINISH_DIRECTION_LOOKBACK
+  FINISH_DIRECTION_LOOKBACK,
+  GATE_CROSS_TOLERANCE
 } from './forgivingDraw';
+import {
+  TRACKS,
+  clampDrawnPointToTrackCorridor,
+  getTrackSurfaceInfo,
+  segToSegDistance
+} from './tracks';
 
 // Circuito sintético mínimo: recta de izquierda a derecha (ángulo de meta = 0),
 // 3 checkpoints verticales en x=200/400/550 y meta vertical en x=700 (y 150–250).
@@ -263,5 +271,129 @@ describe('undoLastSegment — DESHACER TRAMO indulgente', () => {
     const res = undoLastSegment(straight(3, 200), []);
     expect(res.keepLength).toBeGreaterThanOrEqual(1);
     expect(res.keepLength).toBeLessThan(3);
+  });
+});
+
+describe('segToSegDistance — distancia exacta entre segmentos', () => {
+  const P = (x: number, y: number) => ({ x, y });
+
+  it('es 0 si los segmentos se cruzan', () => {
+    expect(segToSegDistance(P(0, 0), P(100, 100), P(0, 100), P(100, 0))).toBe(0);
+  });
+
+  it('mide la distancia entre paralelos', () => {
+    expect(segToSegDistance(P(0, 0), P(100, 0), P(0, 30), P(100, 30))).toBeCloseTo(30);
+  });
+
+  it('mide la distancia al extremo más cercano', () => {
+    // Segmento horizontal que termina 15 uds antes de la prolongación del otro
+    expect(segToSegDistance(P(0, 0), P(85, 0), P(100, -50), P(100, 50))).toBeCloseTo(15);
+  });
+});
+
+describe('strokeSegmentCrossesGate — tolerancia de proximidad a la puerta', () => {
+  const P = (x: number, y: number): Point => ({ x, y, t: 0, speed: 4 });
+  const g = gate(200); // puerta vertical x=200, y 150–250
+
+  it('cruce exacto: true', () => {
+    expect(strokeSegmentCrossesGate(P(150, 200), P(250, 200), g)).toBe(true);
+  });
+
+  it('roza la punta de la puerta a 15 uds (efecto cuerda): true', () => {
+    // El tramo pasa 15 uds por debajo del extremo inferior de la puerta
+    expect(strokeSegmentCrossesGate(P(150, 265), P(250, 265), g)).toBe(true);
+  });
+
+  it('pasa a 35 uds de la puerta (salto real): false', () => {
+    expect(strokeSegmentCrossesGate(P(150, 285), P(250, 285), g)).toBe(false);
+  });
+
+  it('la tolerancia es la constante documentada', () => {
+    expect(GATE_CROSS_TOLERANCE).toBe(20);
+  });
+});
+
+// --- Integración con el circuito real y el pipeline real de dibujo ---
+// Réplica del pipeline de GameCanvas: clamp al corredor con hint
+// progresivo y regla de espaciado mínimo de 3,5 uds entre puntos.
+const oval = TRACKS.find((tr) => tr.id === 'oval')!;
+
+function drawThroughGame(pointer: { x: number; y: number }[]): Point[] {
+  let segIdx = getTrackSurfaceInfo(pointer[0], oval).segmentIdx;
+  const first = clampDrawnPointToTrackCorridor(pointer[0], oval, segIdx);
+  segIdx = first.segmentIdx;
+  const out: Point[] = [{ ...first.pt, t: 0, speed: 4 }];
+  let t = 0;
+  for (let i = 1; i < pointer.length; i++) {
+    const c = clampDrawnPointToTrackCorridor(pointer[i], oval, segIdx);
+    segIdx = c.segmentIdx;
+    const last = out[out.length - 1];
+    if (Math.hypot(c.pt.x - last.x, c.pt.y - last.y) < 3.5) continue;
+    t += 16;
+    out.push({ ...c.pt, t, speed: 4 });
+  }
+  return out;
+}
+
+function ptAt(deg: number, where: 'center' | 'inner') {
+  const th = (deg * Math.PI) / 180;
+  const r = where === 'center' ? [277.5, 144] : [215, 96];
+  return { x: 400 + r[0] * Math.cos(th), y: 250 + r[1] * Math.sin(th) };
+}
+
+function dragsThrough(waypoints: { x: number; y: number }[], sampleEvery = 7) {
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 1; i < waypoints.length; i++) {
+    const a = waypoints[i - 1];
+    const b = waypoints[i];
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    const n = Math.max(2, Math.round(d / sampleEvery));
+    for (let j = i === 1 ? 0 : 1; j <= n; j++) {
+      pts.push({ x: a.x + ((b.x - a.x) * j) / n, y: a.y + ((b.y - a.y) * j) / n });
+    }
+  }
+  return pts;
+}
+
+describe('Óvalo — trazo manuscrito que valida sectores (regresión 2026-12-28)', () => {
+  it('polígono tosco de 6 vértices pegado al interior: valida la vuelta entera', () => {
+    // Antes del arreglo: missing_checkpoints — la cuerda del polígono pasaba
+    // a 12,2 uds de la punta de S1 sin intersectarla ni acercar un vértice.
+    const drawn = drawThroughGame(
+      dragsThrough([90, 30, -30, -90, -150, -210, -270].map((a) => ptAt(a, 'inner')))
+    );
+    expect(scanCheckpoints(drawn, oval).crossed).toBe(3);
+    expect(validateStroke(drawn, oval).kind).toBe('valid');
+  });
+
+  it('el atajo por el infield sigue fallando (no es un coladero)', () => {
+    const raw = [
+      { x: 385, y: 382 }, { x: 420, y: 330 }, { x: 430, y: 260 }, { x: 425, y: 180 },
+      { x: 430, y: 120 }, { x: 500, y: 90 }, { x: 620, y: 130 }, { x: 690, y: 220 },
+      { x: 660, y: 330 }, { x: 560, y: 390 }, { x: 450, y: 400 }, { x: 390, y: 392 }
+    ].map((p, i) => ({ ...p, t: i * 16, speed: 4 }));
+    const v = validateStroke(raw, oval);
+    expect(v.kind).toBe('missing_checkpoints');
+  });
+
+  it('una cuerda que pasa 45 uds por dentro de la punta de S1 NO la valida', () => {
+    // Polilínea sintética (sin clamp): rodea el óvalo pero su lado derecho
+    // es la cuerda x=556, a 45 uds del extremo interior de S1 (x=601).
+    const pts: Point[] = [];
+    let tt = 0;
+    const push = (x: number, y: number) => pts.push({ x, y, t: (tt += 16), speed: 4 });
+    const line = (a: number[], b: number[], n: number) => {
+      for (let i = 0; i <= n; i++) push(a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n);
+    };
+    line([400, 394], [556, 330], 8);
+    line([556, 330], [556, 170], 10);
+    line([556, 170], [400, 106], 8);
+    line([400, 106], [122, 106], 10);
+    line([122, 106], [122, 394], 10);
+    line([122, 394], [400, 394], 10);
+    expect(scanCheckpoints(pts, oval).crossed).toBe(0);
+    const v = validateStroke(pts, oval);
+    expect(v.kind).toBe('missing_checkpoints');
+    if (v.kind === 'missing_checkpoints') expect(v.nextCheckpointIndex).toBe(0);
   });
 });

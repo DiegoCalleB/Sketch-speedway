@@ -39,6 +39,26 @@ export function distToSegment(
   return { dist: Math.hypot(p.x - closest.x, p.y - closest.y), closest, t };
 }
 
+/**
+ * Distancia exacta entre dos segmentos (0 si se cruzan). Es el mínimo de
+ * las distancias punto-segmento de los cuatro extremos cuando no hay
+ * intersección.
+ */
+export function segToSegDistance(
+  a1: TrackPoint,
+  a2: TrackPoint,
+  b1: TrackPoint,
+  b2: TrackPoint
+): number {
+  if (lineIntersects(a1, a2, b1, b2)) return 0;
+  return Math.min(
+    distToSegment(a1, b1, b2).dist,
+    distToSegment(a2, b1, b2).dist,
+    distToSegment(b1, a1, a2).dist,
+    distToSegment(b2, a1, a2).dist
+  );
+}
+
 // Check if a line segment intersects another line segment
 export function lineIntersects(
   a1: TrackPoint,
