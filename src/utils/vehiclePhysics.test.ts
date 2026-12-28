@@ -223,7 +223,7 @@ for (const track of TRACKS) {
 
 // Elastic 2D Car-to-Car Collision Momentum Conservation Test
 {
-  const track = TRACKS[0];
+  const track = TRACKS.find((t) => t.id === 'jarama')!;
   const carA = createInitialCar(track, 'car-a', 0);
   const carB = createInitialCar(track, 'car-b', 1);
   carA.x = 100;

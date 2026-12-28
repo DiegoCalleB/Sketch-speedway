@@ -27,7 +27,7 @@ import {
   onlineClient,
   submitLeaderboardRecord
 } from '../utils/onlineMultiplayer';
-import { computeTelemetryEvaluation, getPerfectLapGuide } from '../utils/tracks';
+import { computeTelemetryEvaluation, getPerfectLapGuide, getDefaultTrack } from '../utils/tracks';
 import { canOfferSameLineRematch, isSnapshotValidFor } from '../utils/rematch';
 import { AI_ARCHETYPES, aiArchetypeInfo, buildAiRival, resolveAiArchetype } from '../utils/aiArchetypes';
 import {
@@ -39,6 +39,8 @@ import {
   saveSetup,
   computeStars,
   starIcons,
+  starProgress,
+  type StarProgress,
   loadGhosts,
   saveGhost,
   loadRecords,
@@ -195,6 +197,7 @@ export const GameUI: React.FC<GameUIProps> = ({
   // Local progression: stars per track (medals, never locks) + local ghost rivals
   const [trackStars, setTrackStars] = useState<Record<string, number>>(() => loadStars());
   const [lastRaceStars, setLastRaceStars] = useState<number | null>(null);
+  const [lastRaceProgress, setLastRaceProgress] = useState<StarProgress | null>(null);
   const [localGhosts, setLocalGhosts] = useState<Record<string, LocalGhost>>(() => loadGhosts());
 
   // Local state for player registration form (each slot has a guaranteed unique high-contrast livery color!)
@@ -296,6 +299,7 @@ export const GameUI: React.FC<GameUIProps> = ({
             : null;
           const earned = computeStars(bestHumanLap, optimalMs, bestHuman.chassisHealth);
           setLastRaceStars(earned);
+          setLastRaceProgress(starProgress(bestHumanLap, optimalMs, bestHuman.chassisHealth));
           setTrackStars((prev) => {
             if (earned > (prev[selectedTrack.id] || 0)) {
               const next = { ...prev, [selectedTrack.id]: earned };
@@ -376,6 +380,7 @@ export const GameUI: React.FC<GameUIProps> = ({
       setNewRecordPlayerId(null);
       setPublishedEntry(null);
       setLastRaceStars(null);
+      setLastRaceProgress(null);
       setLinkOutcome(null);
       setAlmostMessage(null);
       setShareFeedback(null);
@@ -708,7 +713,7 @@ export const GameUI: React.FC<GameUIProps> = ({
   // Daily challenge: today's seeded track + weather + light, solo, 1 lap.
   const handleStartDailyChallenge = () => {
     const daily = getDailyChallenge();
-    const targetTrack = tracks.find((t) => t.id === daily.trackId) || tracks[0];
+    const targetTrack = tracks.find((t) => t.id === daily.trackId) || getDefaultTrack();
     activeDailyKeyRef.current = daily.dateKey;
     activeLinkChallengeRef.current = null;
     setActiveChallengeEntry(null);
@@ -2013,19 +2018,36 @@ export const GameUI: React.FC<GameUIProps> = ({
 
               {/* Stars earned this race */}
               {lastRaceStars !== null && (
-                <div className="max-w-2xl mx-auto w-full bg-amber-400/10 border border-amber-400/40 rounded-xl p-3 flex items-center justify-center gap-3">
-                  <span className="text-2xl sm:text-3xl tracking-widest text-amber-300 font-black">
-                    {starIcons(lastRaceStars)}
-                  </span>
-                  <span className="text-xs sm:text-sm text-amber-200 font-bold">
-                    {lastRaceStars === 3
-                      ? '¡Carrera perfecta! 3 estrellas'
-                      : lastRaceStars === 2
-                        ? '¡Muy buena! 2 estrellas — la tercera pide vuelta más rápida y sin golpes'
-                        : lastRaceStars === 1
-                            ? '1 estrella por terminar — baja tu mejor vuelta para ganar más'
-                            : 'Sin estrellas: termina la carrera para ganar la primera'}
-                  </span>
+                <div className="max-w-2xl mx-auto w-full bg-amber-400/10 border border-amber-400/40 rounded-xl p-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-center gap-3">
+                    <span className="text-2xl sm:text-3xl tracking-widest text-amber-300 font-black">
+                      {starIcons(lastRaceStars)}
+                    </span>
+                    <span className="text-xs sm:text-sm text-amber-200 font-bold">
+                      {lastRaceStars === 3
+                        ? '¡Carrera perfecta! 3 estrellas'
+                        : lastRaceStars === 2
+                          ? '¡Muy buena! 2 estrellas — la tercera pide vuelta más rápida y sin golpes'
+                          : lastRaceStars === 1
+                              ? '1 estrella por terminar — baja tu mejor vuelta para ganar más'
+                              : 'Sin estrellas: termina la carrera para ganar la primera'}
+                    </span>
+                  </div>
+                  {lastRaceProgress?.nextStars && (
+                    <div className="flex flex-col gap-1">
+                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-400 transition-all"
+                          style={{ width: `${lastRaceProgress.pct}%` }}
+                        />
+                      </div>
+                      <span className="text-[11px] sm:text-xs text-amber-200/90 font-semibold text-center">
+                        {lastRaceProgress.cappedByHealth
+                          ? `Vas al ${lastRaceProgress.pct} % del camino hacia la ${lastRaceProgress.nextStars}ª estrella — pero esta vez el tope es el coche: llega más entero y es tuya`
+                          : `Vas al ${lastRaceProgress.pct} % del camino hacia la ${lastRaceProgress.nextStars}ª estrella`}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
