@@ -65,7 +65,8 @@ describe('buildTreePartLocals — nº de instancias = nº de piezas anteriores',
     expect(oakParts).toHaveLength(8);
   });
   it('el total de instancias coincide con el recuento de mallas del JSX anterior', () => {
-    const sets: EnvTreeInput[][] = [[palm], [palm, pine, oak], TRACKS[3].trees as EnvTreeInput[]];
+    const ovalTrees = TRACKS.find((t) => t.id === 'oval')!.trees as EnvTreeInput[];
+    const sets: EnvTreeInput[][] = [[palm], [palm, pine, oak], ovalTrees];
     for (const set of sets) {
       expect(buildTreePartLocals(set)).toHaveLength(countLegacyTreeMeshes(set));
     }

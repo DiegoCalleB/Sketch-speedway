@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceResultItem, PlayerTelemetry, LightingPreset, WeatherCondition } from '../types';
-import { TRACKS } from '../utils/tracks';
+import { TRACKS, getDefaultTrack, getTrackById } from '../utils/tracks';
 import { loadLastTrackId, loadSetup } from '../utils/progress';
 import { loadPlayerHistory, resolveBootConfig } from '../utils/firstRun';
 import {
@@ -133,7 +133,7 @@ const bootConfig = resolveBootConfig(
 
 export const useGameStore = create<GameState>((set, get) => ({
   phase: 'menu',
-  selectedTrack: TRACKS.find((t) => t.id === bootConfig.trackId) || TRACKS[0],
+  selectedTrack: getTrackById(bootConfig.trackId) ?? getDefaultTrack(),
   gameMode: bootConfig.gameMode,
   totalLaps: bootConfig.totalLaps,
   lightingPreset: bootConfig.lightingPreset,

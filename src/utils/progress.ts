@@ -218,6 +218,57 @@ export function starIcons(filled: number): string {
   return '★'.repeat(n) + '☆'.repeat(3 - n);
 }
 
+export interface StarProgress {
+  /** Stars actually earned (same value computeStars returns). */
+  stars: number;
+  /** Star being chased next (2 or 3); null when already at 3 or unrated. */
+  nextStars: number | null;
+  /** 0–100: how far along the road to `nextStars` this lap already is. */
+  pct: number;
+  /**
+   * True when the chassis-health cap — not lap time — is what blocks the
+   * next star: driving faster would not earn it, arriving whole would.
+   */
+  cappedByHealth: boolean;
+}
+
+/**
+ * Progress toward the next star, for the results screen ("vas al 64 % del
+ * camino hacia la 2ª estrella"). Time progress is measured on the
+ * bestLap/optimal ratio scale: toward 2★ the scale runs 3.00× (0 %) →
+ * 1.60× (100 %) — the floor is deliberately generous because the guide's
+ * optimal is a physics-perfect lap and a genuine first lap can sit well
+ * above 2×; a flat "0 %" for a player who just earned their first star
+ * would read as broken. Toward 3★ the scale runs 1.60× (0 %) → 1.28×
+ * (100 %), the band every 2★ player actually lives in. Pure and
+ * deterministic — same inputs as computeStars.
+ */
+export function starProgress(
+  bestLapMs: number,
+  optimalLapMs: number | null | undefined,
+  chassisHealth?: number
+): StarProgress {
+  const stars = computeStars(bestLapMs, optimalLapMs, chassisHealth);
+  if (!bestLapMs || bestLapMs <= 0 || !optimalLapMs || optimalLapMs <= 0 || stars >= 3) {
+    return { stars, nextStars: null, pct: stars >= 3 ? 100 : 0, cappedByHealth: false };
+  }
+  const ratio = bestLapMs / optimalLapMs;
+  let pct: number;
+  if (stars <= 1) {
+    pct = ((3.0 - ratio) / (3.0 - 1.6)) * 100;
+  } else {
+    pct = ((1.6 - ratio) / (1.6 - 1.28)) * 100;
+  }
+  pct = Math.max(0, Math.min(100, Math.round(pct)));
+  const timeOnlyStars = computeStars(bestLapMs, optimalLapMs, undefined);
+  return {
+    stars,
+    nextStars: stars + 1,
+    pct,
+    cappedByHealth: timeOnlyStars > stars
+  };
+}
+
 // --- First-run tutorial flag ------------------------------------------------
 
 export function tutorialSeen(): boolean {

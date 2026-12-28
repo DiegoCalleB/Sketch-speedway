@@ -5,6 +5,7 @@ import {
   STARS_KEY,
   TRACK_UNLOCK_STARS,
   computeStars,
+  starProgress,
   isTrackUnlocked,
   loadLastTrackId,
   loadRecords,
@@ -59,6 +60,63 @@ describe('computeStars — thresholds against the perfect lap', () => {
     expect(computeStars(PERFECT, null)).toBe(1);
     expect(computeStars(PERFECT, undefined)).toBe(1);
     expect(computeStars(PERFECT, 0)).toBe(1);
+  });
+});
+
+describe('starProgress — camino hacia la siguiente estrella', () => {
+  it('con 3 estrellas no hay siguiente: progreso completo', () => {
+    const p = starProgress(PERFECT, PERFECT);
+    expect(p.stars).toBe(3);
+    expect(p.nextStars).toBeNull();
+    expect(p.pct).toBe(100);
+    expect(p.cappedByHealth).toBe(false);
+  });
+
+  it('hacia la 2ª: la escala va de 3,00× (0 %) a 1,60× (100 %)', () => {
+    expect(starProgress(PERFECT * 3.0, PERFECT).pct).toBe(0);
+    expect(starProgress(PERFECT * 4.0, PERFECT).pct).toBe(0);
+    expect(starProgress(PERFECT * 2.3, PERFECT).pct).toBe(50);
+    expect(starProgress(PERFECT * 2.0, PERFECT).pct).toBe(71);
+    expect(starProgress(PERFECT * 1.61, PERFECT).pct).toBe(99);
+    const p = starProgress(PERFECT * 1.8, PERFECT);
+    expect(p.stars).toBe(1);
+    expect(p.nextStars).toBe(2);
+  });
+
+  it('hacia la 3ª: la escala va de 1,60× (0 %) a 1,28× (100 %)', () => {
+    expect(starProgress(PERFECT * 1.6, PERFECT).pct).toBe(0);
+    expect(starProgress(PERFECT * 1.44, PERFECT).pct).toBe(50);
+    const p = starProgress(PERFECT * 1.44, PERFECT);
+    expect(p.stars).toBe(2);
+    expect(p.nextStars).toBe(3);
+  });
+
+  it('sin referencia de vuelta perfecta no hay progreso que mostrar', () => {
+    const p = starProgress(PERFECT, null);
+    expect(p.nextStars).toBeNull();
+    expect(p.pct).toBe(0);
+  });
+
+  it('si el tope es la salud del chasis, cappedByHealth lo dice', () => {
+    // Tiempo de 3 estrellas pero coche destrozado: se queda en 1.
+    const p = starProgress(PERFECT, PERFECT, 30);
+    expect(p.stars).toBe(1);
+    expect(p.nextStars).toBe(2);
+    expect(p.cappedByHealth).toBe(true);
+    // Mismo tiempo con el coche entero: sin tope.
+    expect(starProgress(PERFECT, PERFECT, 100).cappedByHealth).toBe(false);
+    // Tiempo de 1 estrella y coche entero: el tope es el tiempo, no la salud.
+    expect(starProgress(PERFECT * 1.9, PERFECT, 100).cappedByHealth).toBe(false);
+  });
+
+  it('las estrellas de starProgress coinciden siempre con computeStars', () => {
+    for (const ratio of [0.9, 1.28, 1.4, 1.6, 1.9, 2.5]) {
+      for (const health of [undefined, 30, 60, 100]) {
+        expect(starProgress(PERFECT * ratio, PERFECT, health).stars).toBe(
+          computeStars(PERFECT * ratio, PERFECT, health)
+        );
+      }
+    }
   });
 });
 

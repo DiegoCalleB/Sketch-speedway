@@ -394,6 +394,48 @@ const monacoPoints = buildSplineTrack(
 
 export const TRACKS: Track[] = [
   {
+    id: 'oval',
+    name: 'Circuito Óvalo de Iniciación',
+    difficulty: 'Fácil',
+    description:
+      'Dos grandes rectas para acelerar a fondo y dos curvas de 180° donde debes dosificar el trazo para no derrapar.',
+    width: 800,
+    height: 500,
+    outerBoundary: outer1,
+    innerBoundary: inner1,
+    startGrid: [
+      { x: 385, y: 382, angle: 0 },
+      { x: 355, y: 406, angle: 0 },
+      { x: 325, y: 380, angle: 0 },
+      { x: 295, y: 404, angle: 0 }
+    ],
+    startLine: createGateAt(outer1, inner1, 18, 14),
+    checkpoints: [
+      createGateAt(outer1, inner1, 0, 14),
+      createGateAt(outer1, inner1, 54, 14),
+      createGateAt(outer1, inner1, 36, 14)
+    ],
+    trees: [
+      { x: 260, y: 225, size: 18, type: 'leaf' },
+      { x: 290, y: 265, size: 15, type: 'pine' },
+      { x: 540, y: 225, size: 18, type: 'leaf' },
+      { x: 510, y: 265, size: 15, type: 'pine' },
+      { x: 65, y: 65, size: 20, type: 'pine' },
+      { x: 735, y: 65, size: 20, type: 'pine' },
+      { x: 65, y: 435, size: 20, type: 'leaf' },
+      { x: 735, y: 435, size: 20, type: 'leaf' }
+    ],
+    grandstands: [
+      { x: 400, y: 26, width: 220, height: 16, angle: 0, title: 'TRIBUNA DE HONOR OVAL' },
+      { x: 230, y: 474, width: 120, height: 15, angle: 0, title: 'PADDOCK GENERAL' }
+    ],
+    decorations: [
+      { x: 400, y: 230, type: 'flag', color: '#3b82f6' },
+      { x: 130, y: 472, type: 'tent', color: '#8b5cf6' },
+      { x: 670, y: 472, type: 'tent', color: '#10b981' }
+    ]
+  },
+  {
     id: 'jarama',
     name: 'Circuito del Jarama – RACE',
     difficulty: 'Medio',
@@ -426,6 +468,45 @@ export const TRACKS: Track[] = [
       { x: 280, y: 225, type: 'flag', color: '#dc2626' },
       { x: 140, y: 468, type: 'tent', color: '#f59e0b' },
       { x: 685, y: 468, type: 'tent', color: '#ef4444' }
+    ]
+  },
+  {
+    id: 'forest',
+    name: 'Circuito S-Bucle Forestal',
+    difficulty: 'Medio',
+    description:
+      'Curvas enlazadas en S y cambios de apoyo que exigen frenar el trazo antes de cada vértice y acelerar al salir.',
+    width: 800,
+    height: 500,
+    outerBoundary: track2Points.outer,
+    innerBoundary: track2Points.inner,
+    startGrid: [
+      { x: 385, y: 382, angle: 0 },
+      { x: 355, y: 404, angle: 0 },
+      { x: 325, y: 378, angle: 0 },
+      { x: 295, y: 400, angle: 0 }
+    ],
+    startLine: createGateAt(track2Points.outer, track2Points.inner, 20, 14),
+    checkpoints: [
+      createGateAt(track2Points.outer, track2Points.inner, 0, 14),
+      createGateAt(track2Points.outer, track2Points.inner, 60, 14),
+      createGateAt(track2Points.outer, track2Points.inner, 40, 14)
+    ],
+    trees: [
+      { x: 400, y: 250, size: 20, type: 'leaf' },
+      { x: 435, y: 265, size: 16, type: 'pine' },
+      { x: 365, y: 240, size: 16, type: 'pine' },
+      { x: 75, y: 60, size: 20, type: 'pine' },
+      { x: 725, y: 65, size: 20, type: 'pine' },
+      { x: 735, y: 435, size: 20, type: 'pine' },
+      { x: 75, y: 435, size: 20, type: 'pine' }
+    ],
+    grandstands: [
+      { x: 400, y: 22, width: 140, height: 14, angle: 0, title: 'TRIBUNA FOREST' }
+    ],
+    decorations: [
+      { x: 335, y: 235, type: 'tent', color: '#eab308' },
+      { x: 465, y: 235, type: 'tent', color: '#06b6d4' }
     ]
   },
   {
@@ -496,87 +577,6 @@ export const TRACKS: Track[] = [
     ]
   },
   {
-    id: 'oval',
-    name: 'Circuito Óvalo de Iniciación',
-    difficulty: 'Fácil',
-    description:
-      'Dos grandes rectas para acelerar a fondo y dos curvas de 180° donde debes dosificar el trazo para no derrapar.',
-    width: 800,
-    height: 500,
-    outerBoundary: outer1,
-    innerBoundary: inner1,
-    startGrid: [
-      { x: 385, y: 382, angle: 0 },
-      { x: 355, y: 406, angle: 0 },
-      { x: 325, y: 380, angle: 0 },
-      { x: 295, y: 404, angle: 0 }
-    ],
-    startLine: createGateAt(outer1, inner1, 18, 14),
-    checkpoints: [
-      createGateAt(outer1, inner1, 0, 14),
-      createGateAt(outer1, inner1, 54, 14),
-      createGateAt(outer1, inner1, 36, 14)
-    ],
-    trees: [
-      { x: 260, y: 225, size: 18, type: 'leaf' },
-      { x: 290, y: 265, size: 15, type: 'pine' },
-      { x: 540, y: 225, size: 18, type: 'leaf' },
-      { x: 510, y: 265, size: 15, type: 'pine' },
-      { x: 65, y: 65, size: 20, type: 'pine' },
-      { x: 735, y: 65, size: 20, type: 'pine' },
-      { x: 65, y: 435, size: 20, type: 'leaf' },
-      { x: 735, y: 435, size: 20, type: 'leaf' }
-    ],
-    grandstands: [
-      { x: 400, y: 26, width: 220, height: 16, angle: 0, title: 'TRIBUNA DE HONOR OVAL' },
-      { x: 230, y: 474, width: 120, height: 15, angle: 0, title: 'PADDOCK GENERAL' }
-    ],
-    decorations: [
-      { x: 400, y: 230, type: 'flag', color: '#3b82f6' },
-      { x: 130, y: 472, type: 'tent', color: '#8b5cf6' },
-      { x: 670, y: 472, type: 'tent', color: '#10b981' }
-    ]
-  },
-  {
-    id: 'forest',
-    name: 'Circuito S-Bucle Forestal',
-    difficulty: 'Medio',
-    description:
-      'Curvas enlazadas en S y cambios de apoyo que exigen frenar el trazo antes de cada vértice y acelerar al salir.',
-    width: 800,
-    height: 500,
-    outerBoundary: track2Points.outer,
-    innerBoundary: track2Points.inner,
-    startGrid: [
-      { x: 385, y: 382, angle: 0 },
-      { x: 355, y: 404, angle: 0 },
-      { x: 325, y: 378, angle: 0 },
-      { x: 295, y: 400, angle: 0 }
-    ],
-    startLine: createGateAt(track2Points.outer, track2Points.inner, 20, 14),
-    checkpoints: [
-      createGateAt(track2Points.outer, track2Points.inner, 0, 14),
-      createGateAt(track2Points.outer, track2Points.inner, 60, 14),
-      createGateAt(track2Points.outer, track2Points.inner, 40, 14)
-    ],
-    trees: [
-      { x: 400, y: 250, size: 20, type: 'leaf' },
-      { x: 435, y: 265, size: 16, type: 'pine' },
-      { x: 365, y: 240, size: 16, type: 'pine' },
-      { x: 75, y: 60, size: 20, type: 'pine' },
-      { x: 725, y: 65, size: 20, type: 'pine' },
-      { x: 735, y: 435, size: 20, type: 'pine' },
-      { x: 75, y: 435, size: 20, type: 'pine' }
-    ],
-    grandstands: [
-      { x: 400, y: 22, width: 140, height: 14, angle: 0, title: 'TRIBUNA FOREST' }
-    ],
-    decorations: [
-      { x: 335, y: 235, type: 'tent', color: '#eab308' },
-      { x: 465, y: 235, type: 'tent', color: '#06b6d4' }
-    ]
-  },
-  {
     id: 'grandprix',
     name: 'Templo de la Velocidad',
     difficulty: 'Difícil',
@@ -611,6 +611,23 @@ export const TRACKS: Track[] = [
     ]
   }
 ];
+
+/**
+ * Track lookup by id — the ONLY supported way to pick a specific track.
+ * TRACKS is ordered by difficulty for display (Óvalo first, the initiation
+ * circuit); never index into it positionally (TRACKS[0], TRACKS[3], …):
+ * positional picks silently change meaning when the display order changes.
+ */
+export const DEFAULT_TRACK_ID = 'oval';
+
+export function getTrackById(id: string | null | undefined): Track | undefined {
+  if (!id) return undefined;
+  return TRACKS.find((t) => t.id === id);
+}
+
+export function getDefaultTrack(): Track {
+  return getTrackById(DEFAULT_TRACK_ID) ?? TRACKS[0];
+}
 
 export function checkSegmentCrossing(
   oldPos: TrackPoint,
