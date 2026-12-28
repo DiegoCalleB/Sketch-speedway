@@ -8,6 +8,8 @@ import {
   strokeSegmentCrossesGate,
   finishApproachVector,
   finishCrossingCos,
+  finishCrossingAccepted,
+  finishSmoothingVector,
   MIN_STROKE_POINTS,
   FINISH_DIRECTION_LOOKBACK,
   GATE_CROSS_TOLERANCE
@@ -16,7 +18,8 @@ import {
   TRACKS,
   clampDrawnPointToTrackCorridor,
   getTrackSurfaceInfo,
-  segToSegDistance
+  segToSegDistance,
+  checkSegmentCrossing
 } from './tracks';
 
 // Circuito sintético mínimo: recta de izquierda a derecha (ángulo de meta = 0),
@@ -191,6 +194,73 @@ describe('finishApproachVector / finishCrossingCos — sentido del cruce con ven
     ];
     const res = validateStroke(pts, makeTrack());
     expect(res.kind).toBe('valid');
+  });
+});
+
+describe('finishCrossingAccepted — el vaivén junto a la meta (2026-12-28)', () => {
+  // Patrón medido en la reverificación del embed: sectores en orden, el
+  // trazo pasa SOBRE la meta por el infield (sin cruce exacto), baja por
+  // la derecha, cruza la meta AL REVÉS al recolocarse y la cruza BIEN con
+  // un segmento corto tras media vuelta.
+  const vaiven = (): Point[] => [
+    ...line(60, 650), // cruza S1, S2 y S3 en orden y se acerca a la meta
+    pt(770, 60), // salto por el infield: cruza x=700 a y≈135, SOBRE la puerta (sin cruce)
+    pt(775, 200),
+    pt(724, 200),
+    pt(696, 200), // ← cruza la meta hacia −x (al revés, sostenido)
+    pt(690, 196), // media vuelta corta
+    pt(704, 195) // ← cruza la meta hacia +x (bien), segmento corto
+  ];
+
+  it('el cruce bueno tras el vaivén tiene la ventana contaminada (cos < −0,2)…', () => {
+    const pts = vaiven();
+    expect(finishCrossingCos(pts, pts.length - 1, 0)).toBeLessThan(-0.2);
+  });
+
+  it('…pero se acepta por el segmento físico del cruce, que apunta en el sentido de carrera', () => {
+    const pts = vaiven();
+    expect(finishCrossingAccepted(pts, pts.length - 1, 0)).toBe(true);
+  });
+
+  it('el cruce al revés del mismo trazo no se acepta por ninguna evidencia', () => {
+    const pts = vaiven();
+    const idxReves = pts.findIndex((p) => p.x === 696 && p.y === 200);
+    expect(finishCrossingAccepted(pts, idxReves, 0)).toBe(false);
+  });
+
+  it('validateStroke cierra la vuelta en el cruce bueno, no condena por el primero al revés', () => {
+    const pts = vaiven();
+    const res = validateStroke(pts, makeTrack());
+    expect(res.kind).toBe('valid');
+    if (res.kind === 'valid') {
+      expect(res.finishCrossIdx).toBe(pts.length - 1);
+      expect(res.checkpointsCrossed).toBe(3);
+    }
+  });
+
+  it('un «cruce bueno» que es solo jitter (segmento < 6 uds) NO se acepta: reverse_finish', () => {
+    const pts = [
+      ...line(60, 650),
+      pt(770, 60),
+      pt(775, 200),
+      pt(724, 200),
+      pt(696, 200), // cruza al revés
+      pt(697, 197), // micro-movimiento
+      pt(702, 196) // cruza hacia +x pero con un segmento de ~5 uds: jitter
+    ];
+    expect(finishCrossingAccepted(pts, pts.length - 1, 0)).toBe(false);
+    const res = validateStroke(pts, makeTrack());
+    expect(res.kind).toBe('reverse_finish');
+  });
+
+  it('el vector de suavizado del cruce aceptado por segmento apunta hacia delante, no hacia atrás', () => {
+    const pts = vaiven();
+    const vec = finishSmoothingVector(pts, pts.length - 1, 0);
+    expect(vec.x).toBeGreaterThan(0);
+    // Y con aproximación limpia sigue siendo el vector de ventana de siempre
+    const limpios = line(60, 720);
+    const vec2 = finishSmoothingVector(limpios, limpios.length - 1, 0);
+    expect(vec2.x).toBeGreaterThan(30);
   });
 });
 
@@ -374,6 +444,102 @@ describe('Óvalo — trazo manuscrito que valida sectores (regresión 2026-12-28
     ].map((p, i) => ({ ...p, t: i * 16, speed: 4 }));
     const v = validateStroke(raw, oval);
     expect(v.kind).toBe('missing_checkpoints');
+  });
+
+  it('el vaivén en la META segmentado: cruce al revés + cruce bueno = vuelta válida (regresión 2026-12-28)', () => {
+    // Traza exacta de la reproducción: vuelta completa por el centro, cuerda
+    // por el infield SOBRE la meta (sin cruce exacto), bajada por la derecha,
+    // cruce de META al revés sostenido, media vuelta corta y cruce bueno con
+    // segmento corto (ventana de aproximación contaminada, cos ≈ −0,71).
+    // Antes del arreglo: en vivo no salvaba ningún cruce y validateStroke
+    // devolvía reverse_finish juzgando solo el primer cruce.
+    const pts: Point[] = [];
+    let tt = 0;
+    const push = (x: number, y: number) => pts.push({ x, y, t: (tt += 16), speed: 4 });
+    const seg = (a: number[], b: number[], step: number) => {
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n = Math.max(1, Math.round(d / step));
+      for (let i = 1; i <= n; i++) push(a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n);
+    };
+    const CC = (deg: number): [number, number] => [
+      400 + 277.5 * Math.cos((deg * Math.PI) / 180),
+      250 + 144 * Math.sin((deg * Math.PI) / 180)
+    ];
+    push(385, 382);
+    let prev = CC(90);
+    for (let d = 86; d >= -205; d -= 4) {
+      const c = CC(d);
+      seg(prev, c, 12);
+      prev = c;
+    }
+    seg(CC(-205), [430, 215], 26); // cuerda por el infield sobre la meta
+    seg([430, 215], [548, 296], 16);
+    seg([548, 296], [592, 382], 16);
+    seg([592, 382], [520, 414], 14);
+    seg([520, 414], [455, 421], 13);
+    seg([455, 421], [415, 421], 10);
+    seg([415, 421], [393, 420], 11); // ← cruza la META al revés
+    seg([393, 420], [389, 412], 9); // media vuelta corta
+    seg([389, 412], [403, 409], 14); // ← cruza la META bien
+
+    expect(scanCheckpoints(pts, oval).crossed).toBe(3);
+    // La ventana del cruce bueno está contaminada por el vaivén…
+    expect(finishCrossingCos(pts, pts.length - 1, 0)).toBeLessThan(-0.2);
+    // …y aun así la vuelta es válida y se cierra en ese cruce.
+    const v = validateStroke(pts, oval);
+    expect(v.kind).toBe('valid');
+    if (v.kind === 'valid') expect(v.finishCrossIdx).toBe(pts.length - 1);
+
+    // Paridad con el guardado en vivo: con la misma regla de aceptación, el
+    // cruce bueno salva la vuelta durante el propio arrastre.
+    let sectors = 0;
+    let savedAt = -1;
+    for (let i = 1; i < pts.length; i++) {
+      while (
+        sectors < oval.checkpoints.length &&
+        strokeSegmentCrossesGate(pts[i - 1], pts[i], oval.checkpoints[sectors])
+      ) {
+        sectors++;
+      }
+      if (
+        sectors >= oval.checkpoints.length &&
+        checkSegmentCrossing(pts[i - 1], pts[i], oval.startLine) &&
+        finishCrossingAccepted(pts.slice(0, i + 1), i, 0)
+      ) {
+        savedAt = i;
+        break;
+      }
+    }
+    expect(savedAt).toBe(pts.length - 1);
+  });
+
+  it('el mismo patrón pero SIN cruce bueno (solo el al revés) sigue siendo reverse_finish', () => {
+    const pts: Point[] = [];
+    let tt = 0;
+    const push = (x: number, y: number) => pts.push({ x, y, t: (tt += 16), speed: 4 });
+    const seg = (a: number[], b: number[], step: number) => {
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n = Math.max(1, Math.round(d / step));
+      for (let i = 1; i <= n; i++) push(a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n);
+    };
+    const CC = (deg: number): [number, number] => [
+      400 + 277.5 * Math.cos((deg * Math.PI) / 180),
+      250 + 144 * Math.sin((deg * Math.PI) / 180)
+    ];
+    push(385, 382);
+    let prev = CC(90);
+    for (let d = 86; d >= -205; d -= 4) {
+      const c = CC(d);
+      seg(prev, c, 12);
+      prev = c;
+    }
+    seg(CC(-205), [430, 215], 26);
+    seg([430, 215], [548, 296], 16);
+    seg([548, 296], [592, 382], 16);
+    seg([592, 382], [520, 414], 14);
+    seg([520, 414], [370, 419], 13); // cruza la META al revés y termina: no hay cruce bueno
+    expect(scanCheckpoints(pts, oval).crossed).toBe(3);
+    expect(validateStroke(pts, oval).kind).toBe('reverse_finish');
   });
 
   it('una cuerda que pasa 45 uds por dentro de la punta de S1 NO la valida', () => {
