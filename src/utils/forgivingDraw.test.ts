@@ -5,7 +5,10 @@ import {
   scanCheckpoints,
   undoLastSegment,
   strokeFailureMessage,
-  MIN_STROKE_POINTS
+  finishApproachVector,
+  finishCrossingCos,
+  MIN_STROKE_POINTS,
+  FINISH_DIRECTION_LOOKBACK
 } from './forgivingDraw';
 
 // Circuito sintético mínimo: recta de izquierda a derecha (ángulo de meta = 0),
@@ -112,6 +115,74 @@ describe('validateStroke — clasificación del fallo al soltar', () => {
     const { crossed, lastCrossIdx } = scanCheckpoints(line(60, 460), makeTrack());
     expect(crossed).toBe(2);
     expect(lastCrossIdx).toBeGreaterThan(0);
+  });
+
+  it('soltar junto al extremo de la meta (autocompletado) no es «sentido contrario» aunque el punto sintético retroceda en x', () => {
+    // El trazo rodea la meta por encima de su extremo (y<150 al pasar x=700,
+    // sin cruzar el segmento) y suelta a ~45 unidades del extremo: entra el
+    // autocompletado histórico (≤65). El punto sintético cae en x=728 desde
+    // x=735: con el chequeo antiguo (último segmento, sin normalizar) el
+    // dot era −7 < −0.2 y la vuelta se rechazaba como reverse_finish.
+    const pts = [
+      ...line(60, 660), // cruza S1, S2 y S3 en orden
+      pt(690, 120),
+      pt(712, 110),
+      pt(735, 122)
+    ];
+    const res = validateStroke(pts, makeTrack());
+    expect(res.kind).toBe('valid');
+    if (res.kind === 'valid') {
+      expect(res.points.length).toBe(pts.length + 1); // punto de autocompletado
+      expect(res.checkpointsCrossed).toBe(3);
+    }
+  });
+});
+
+describe('finishApproachVector / finishCrossingCos — sentido del cruce con ventana de aproximación', () => {
+  it('el vector de aproximación cubre la ventana de recorrido, no el último segmento', () => {
+    const pts = line(0, 200, 10);
+    const vec = finishApproachVector(pts, pts.length - 1, FINISH_DIRECTION_LOOKBACK);
+    expect(vec.x).toBeCloseTo(FINISH_DIRECTION_LOOKBACK);
+    expect(vec.y).toBeCloseTo(0);
+  });
+
+  it('si el recorrido disponible es más corto que la ventana, usa todo el trazo', () => {
+    const pts = line(100, 120, 10); // 3 puntos, 20 unidades en total
+    const vec = finishApproachVector(pts, pts.length - 1, FINISH_DIRECTION_LOOKBACK);
+    expect(vec.x).toBeCloseTo(20);
+    expect(vec.y).toBeCloseTo(0);
+  });
+
+  it('un último micro-segmento tembloroso hacia atrás (trazo segmentado) no convierte la llegada en «al revés»', () => {
+    // Aproximación limpia hacia +x y, junto a la meta, un segmento final
+    // corto que retrocede en x (jitter típico de ratón a tirones): con el
+    // chequeo antiguo el dot de ese segmento era −8 < −0.2 → reverse_finish.
+    const pts = [...line(60, 680), pt(712, 200), pt(704, 214)];
+    expect(finishCrossingCos(pts, pts.length - 1, 0)).toBeGreaterThan(0.5);
+  });
+
+  it('una llegada realmente al revés mantiene el coseno ≈ −1 en toda la ventana', () => {
+    const pts = Array.from({ length: 20 }, (_, i) => pt(720 - i * 20, 200));
+    expect(finishCrossingCos(pts, pts.length - 1, 0)).toBeLessThan(-0.9);
+  });
+
+  it('sin evidencia (puntos repetidos) no se castiga: coseno 1', () => {
+    const pts = Array.from({ length: 6 }, () => pt(300, 200));
+    expect(finishCrossingCos(pts, pts.length - 1, 0)).toBe(1);
+    expect(finishApproachVector(pts, pts.length - 1)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('trazo segmentado que cierra la vuelta con zigzag junto a la meta: válido', () => {
+    // Llegada correcta con un zigzag final: el segmento que cruza la meta
+    // es diagonal y corto, pero la aproximación completa va hacia +x.
+    const pts = [
+      ...line(60, 640),
+      pt(668, 214),
+      pt(684, 188),
+      pt(716, 206) // cruza la meta (x=700) en diagonal
+    ];
+    const res = validateStroke(pts, makeTrack());
+    expect(res.kind).toBe('valid');
   });
 });
 
