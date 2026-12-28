@@ -39,6 +39,7 @@ import {
 import { canOfferSameLineRematch } from '../utils/rematch';
 import {
   validateStroke,
+  strokeSegmentCrossesGate,
   undoLastSegment,
   strokeFailureMessage,
   finishApproachVector,
@@ -1761,10 +1762,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     let currentSector = drawingSectorProgressRef.current;
     while (currentSector < track.checkpoints.length) {
       const targetCp = track.checkpoints[currentSector];
-      if (
-        checkSegmentCrossing(lastPt, newPoint, targetCp) ||
-        distToSegment(newPoint, targetCp.p1, targetCp.p2).dist < 12
-      ) {
+      if (strokeSegmentCrossesGate(lastPt, newPoint, targetCp)) {
         currentSector++;
         drawingSectorProgressRef.current = currentSector;
         setDrawingSectorProgress(currentSector);
