@@ -42,9 +42,8 @@ import {
   strokeSegmentCrossesGate,
   undoLastSegment,
   strokeFailureMessage,
-  finishApproachVector,
-  finishCrossingCos,
-  FINISH_DIRECTION_MIN_COS,
+  finishCrossingAccepted,
+  finishSmoothingVector,
   type StrokeFailureKind
 } from '../utils/forgivingDraw';
 import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
@@ -1786,14 +1785,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       checkSegmentCrossing(lastPt, newPoint, track.startLine)
     ) {
       const gridAngle = track.startGrid[0].angle;
-      // Sentido del cruce con la ventana de aproximación (no el último
-      // micro-segmento): un trazo segmentado/retomado puede cruzar la meta
-      // con un segmento final tembloroso y aun así llegar en el sentido
-      // correcto; la misma regla que aplica validateStroke al soltar.
-      const drawVec = finishApproachVector(activePath, activePath.length - 1);
-      const crossCos = finishCrossingCos(activePath, activePath.length - 1, gridAngle);
+      // Sentido del cruce con la MISMA regla que aplica validateStroke al
+      // soltar (finishCrossingAccepted): ventana de aproximación o, si el
+      // vaivén junto a la meta la contamina, el segmento físico del cruce
+      // apuntando en el sentido de carrera. Así el guardado en vivo y la
+      // validación al soltar nunca discrepan sobre el mismo cruce.
+      const drawVec = finishSmoothingVector(activePath, activePath.length - 1, gridAngle);
 
-      if (crossCos >= FINISH_DIRECTION_MIN_COS) {
+      if (finishCrossingAccepted(activePath, activePath.length - 1, gridAngle)) {
         const finalSmoothLap = buildFinalizedLapPath(activePath, drawVec);
 
         if (redrawLapTarget !== null) {
@@ -1934,9 +1933,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     const finishCrossIdx = validation.finishCrossIdx;
     const effectivePath = validation.points;
-    // Dirección de suavizado final = ventana de aproximación, no el último
-    // micro-segmento (misma tolerancia que la validación del cierre).
-    const drawVec = finishApproachVector(effectivePath, finishCrossIdx);
+    // Dirección de suavizado final = la evidencia que aceptó el cruce
+    // (ventana de aproximación, o el segmento físico si el vaivén junto a
+    // la meta contaminó la ventana): nunca el último micro-segmento suelto
+    // ni una ventana que apunte hacia atrás.
+    const drawVec = finishSmoothingVector(
+      effectivePath,
+      finishCrossIdx,
+      track.startGrid[0].angle
+    );
 
     const finalSmoothPath = buildFinalizedLapPath(
       effectivePath.slice(0, finishCrossIdx + 1),

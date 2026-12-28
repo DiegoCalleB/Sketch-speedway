@@ -163,6 +163,84 @@ export function finishCrossingCos(
 }
 
 /**
+ * Longitud mínima del segmento que cruza la meta para que su dirección
+ * propia cuente como evidencia (por debajo es jitter, no un cruce).
+ */
+export const FINISH_SEGMENT_MIN_LENGTH = 6;
+/**
+ * Coseno mínimo del segmento que cruza la meta consigo mismo: el cruce
+ * físico debe apuntar claramente en el sentido de carrera (≥0,6 ≈ dentro
+ * de ~53° de la dirección de parrilla).
+ */
+export const FINISH_SEGMENT_MIN_COS = 0.6;
+
+/**
+ * ¿Se acepta el cruce de meta que termina en `crossIdx` como cierre en el
+ * sentido de carrera? Dos evidencias, cualquiera basta:
+ *
+ * 1. La ventana de aproximación (regla histórica): el desplazamiento neto
+ *    de las últimas FINISH_DIRECTION_LOOKBACK unidades no apunta al revés.
+ * 2. El segmento físico del cruce: si el tramo que cruza la línea es un
+ *    segmento real (≥ FINISH_SEGMENT_MIN_LENGTH) y apunta claramente en
+ *    el sentido de carrera (cos ≥ FINISH_SEGMENT_MIN_COS), el cruce ES en
+ *    el sentido de carrera aunque la ventana esté contaminada.
+ *
+ * La evidencia 2 existe por el caso del vaivén junto a la meta (medido el
+ * 2026-12-28): el jugador cruza la meta al revés al recolocarse, da media
+ * vuelta y la cruza bien con un segmento corto; la ventana de 40 uds de
+ * ese segundo cruce la domina la pata al revés (cos −0,71 medido) y el
+ * cierre se rechazaba pese a que el segmento del cruce apuntaba limpio
+ * en el sentido de carrera (cos ≈ +0,98). Un cruce sostenido al revés
+ * sigue fallando por las dos evidencias: su ventana da ≈ −1 y su
+ * segmento también. Y un micro-segmento de jitter (< 6 uds) no cuenta
+ * como evidencia: eso era el bug original que la ventana vino a tapar.
+ */
+export function finishCrossingAccepted(
+  points: Point[],
+  crossIdx: number,
+  gridAngle: number
+): boolean {
+  if (finishCrossingCos(points, crossIdx, gridAngle) >= FINISH_DIRECTION_MIN_COS) {
+    return true;
+  }
+  const a = points[crossIdx - 1];
+  const b = points[crossIdx];
+  if (!a || !b) return false;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < FINISH_SEGMENT_MIN_LENGTH) return false;
+  const segCos = (dx * Math.cos(gridAngle) + dy * Math.sin(gridAngle)) / len;
+  return segCos >= FINISH_SEGMENT_MIN_COS;
+}
+
+/**
+ * Dirección con la que se prolonga/suaviza la vuelta al guardarla: la de
+ * la evidencia que aceptó el cruce. Si aceptó la ventana, es el vector de
+ * aproximación de siempre; si aceptó SOLO el segmento (vaivén junto a la
+ * meta), prolongar con la ventana contaminada apuntaría el punto extra
+ * HACIA ATRÁS, cruzando la línea al revés dentro de la propia vuelta
+ * guardada.
+ */
+export function finishSmoothingVector(
+  points: Point[],
+  crossIdx: number,
+  gridAngle: number
+): { x: number; y: number } {
+  if (finishCrossingCos(points, crossIdx, gridAngle) >= FINISH_DIRECTION_MIN_COS) {
+    return finishApproachVector(points, crossIdx);
+  }
+  const a = points[crossIdx - 1];
+  const b = points[crossIdx];
+  if (a && b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (Math.hypot(dx, dy) > 0.001) return { x: dx, y: dy };
+  }
+  return finishApproachVector(points, crossIdx);
+}
+
+/**
  * Valida el trazo al soltar, replicando exactamente las reglas históricas
  * (incluidas las indulgencias: autocompletado a ≤65 de meta) pero SIN
  * efectos secundarios: devuelve la clasificación y, si es válido, los
@@ -187,21 +265,47 @@ export function validateStroke(rawPoints: Point[], track: Track): StrokeValidati
     };
   }
 
+  // Cierre en meta: se recorren TODOS los cruces de la línea tras el
+  // último checkpoint y la vuelta se cierra en el PRIMER cruce aceptado
+  // (finishCrossingAccepted). Antes se juzgaba solo el primer cruce: si el
+  // jugador cruzaba la meta al revés al recolocarse (p. ej. tras pasar la
+  // línea por una cuerda sobre la puerta y volver por la recta) y después
+  // la cruzaba bien, la vuelta se rechazaba como «sentido contrario»
+  // aunque el cierre bueno existiera (caso medido el 2026-12-28). Lo que
+  // se dibujó tras el primer cruce bueno es sobrepaso y se descarta al
+  // cortar la vuelta en finishCrossIdx, como ya se hacía.
+  const gridAngle = track.startGrid[0].angle;
   let finishCrossIdx = -1;
+  let firstCrossIdx = -1;
   for (let i = Math.max(1, lastCrossIdx); i < points.length; i++) {
     if (checkSegmentCrossing(points[i - 1], points[i], track.startLine)) {
-      finishCrossIdx = i;
-      break;
+      if (firstCrossIdx === -1) firstCrossIdx = i;
+      if (finishCrossingAccepted(points, i, gridAngle)) {
+        finishCrossIdx = i;
+        break;
+      }
     }
+  }
+
+  // Hubo cruces pero ninguno aceptado: todos fueron en sentido contrario
+  // (o jitter sin evidencia). La causa real es el sentido, no la ausencia
+  // de cruce: se clasifica reverse_finish, no no_finish.
+  if (finishCrossIdx === -1 && firstCrossIdx !== -1) {
+    return {
+      kind: 'reverse_finish',
+      points,
+      checkpointsCrossed: crossed,
+      finishCrossIdx: firstCrossIdx
+    };
   }
 
   // Indulgencia histórica: si pasó todos los checkpoints y soltó cerca de
   // la meta, se añade el punto que cruza la línea y la vuelta vale.
+  let autocompleted = false;
   if (finishCrossIdx === -1) {
     const endPt = points[points.length - 1];
     const distToStartLine = distToSegment(endPt, track.startLine.p1, track.startLine.p2).dist;
     if (distToStartLine <= FINISH_AUTOCOMPLETE_DISTANCE) {
-      const gridAngle = track.startGrid[0].angle;
       const midStartLine = {
         x: (track.startLine.p1.x + track.startLine.p2.x) * 0.5,
         y: (track.startLine.p1.y + track.startLine.p2.y) * 0.5
@@ -213,6 +317,7 @@ export function validateStroke(rawPoints: Point[], track: Track): StrokeValidati
         speed: Math.max(3.5, endPt.speed)
       });
       finishCrossIdx = points.length - 1;
+      autocompleted = true;
     }
   }
 
@@ -220,12 +325,14 @@ export function validateStroke(rawPoints: Point[], track: Track): StrokeValidati
     return { kind: 'no_finish', points, checkpointsCrossed: crossed };
   }
 
-  // Sentido del cruce juzgado con la ventana de aproximación completa, no
-  // con el último micro-segmento: un trazo segmentado/retomado puede cruzar
-  // la línea con un segmento final tembloroso y aun así llegar bien; un
-  // cruce realmente al revés mantiene el coseno ≈ −1 en toda la ventana.
-  const gridAngle = track.startGrid[0].angle;
-  if (finishCrossingCos(points, finishCrossIdx, gridAngle) < FINISH_DIRECTION_MIN_COS) {
+  // El punto de autocompletado se juzga SOLO con la ventana de
+  // aproximación (como hasta ahora): su «segmento de cruce» es sintético
+  // —apunta hacia la meta por construcción— y no debe beneficiarse de la
+  // evidencia del segmento físico.
+  if (
+    autocompleted &&
+    finishCrossingCos(points, finishCrossIdx, gridAngle) < FINISH_DIRECTION_MIN_COS
+  ) {
     return { kind: 'reverse_finish', points, checkpointsCrossed: crossed, finishCrossIdx };
   }
 
