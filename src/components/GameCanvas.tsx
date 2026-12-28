@@ -41,6 +41,9 @@ import {
   validateStroke,
   undoLastSegment,
   strokeFailureMessage,
+  finishApproachVector,
+  finishCrossingCos,
+  FINISH_DIRECTION_MIN_COS,
   type StrokeFailureKind
 } from '../utils/forgivingDraw';
 import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
@@ -1785,10 +1788,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       checkSegmentCrossing(lastPt, newPoint, track.startLine)
     ) {
       const gridAngle = track.startGrid[0].angle;
-      const drawVec = { x: newPoint.x - lastPt.x, y: newPoint.y - lastPt.y };
-      const dot = drawVec.x * Math.cos(gridAngle) + drawVec.y * Math.sin(gridAngle);
+      // Sentido del cruce con la ventana de aproximación (no el último
+      // micro-segmento): un trazo segmentado/retomado puede cruzar la meta
+      // con un segmento final tembloroso y aun así llegar en el sentido
+      // correcto; la misma regla que aplica validateStroke al soltar.
+      const drawVec = finishApproachVector(activePath, activePath.length - 1);
+      const crossCos = finishCrossingCos(activePath, activePath.length - 1, gridAngle);
 
-      if (dot >= -0.2) {
+      if (crossCos >= FINISH_DIRECTION_MIN_COS) {
         const finalSmoothLap = buildFinalizedLapPath(activePath, drawVec);
 
         if (redrawLapTarget !== null) {
@@ -1929,10 +1936,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     const finishCrossIdx = validation.finishCrossIdx;
     const effectivePath = validation.points;
-    const fP1 = effectivePath[finishCrossIdx - 1];
-    const fP2 = effectivePath[finishCrossIdx];
-    const gridAngle = track.startGrid[0].angle;
-    const drawVec = { x: fP2.x - fP1.x, y: fP2.y - fP1.y };
+    // Dirección de suavizado final = ventana de aproximación, no el último
+    // micro-segmento (misma tolerancia que la validación del cierre).
+    const drawVec = finishApproachVector(effectivePath, finishCrossIdx);
 
     const finalSmoothPath = buildFinalizedLapPath(
       effectivePath.slice(0, finishCrossIdx + 1),
@@ -2438,18 +2444,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               </div>
             )}
 
-            {/* Live Lap & Sector Counter Pill during Drawing */}
-            {phase === 'drawing' && !isDrawingBlockedByReady && (
-              <div className="bg-slate-950/90 border border-cyan-500/40 text-white text-[10px] sm:text-xs font-mono px-2 py-1.5 min-h-[34px] rounded-lg flex items-center gap-1.5 shadow-lg">
-                <span className="font-extrabold text-amber-300">
-                  V{activeDrawingLapNumber}/{totalLaps}
-                </span>
-                <span className="text-slate-600">·</span>
-                <span className="font-bold text-cyan-400">
-                  S{drawingSectorProgress}/{track.checkpoints.length}
-                </span>
-              </div>
-            )}
+            {/* La píldora V/S de dibujo ya NO vive en este overlay: flotaba
+                sobre el SVG y tapaba etiquetas del trazado (p. ej. «RECTA
+                359») y parte del circuito. El progreso de sectores se ve
+                ahora en el dock inferior, en flujo, junto al estado del
+                piloto (que ya muestra la vuelta en curso). */}
 
             {/* Undo last drawn segment (fixed at each checkpoint; before the
                 first checkpoint it trims only the last stretch by distance) */}
@@ -3648,7 +3647,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
         {/* Optional Help Modal */}
         {phase === 'drawing' && showGuide && !isDrawing && (
-          <div className="absolute top-14 left-3 right-3 max-w-lg mx-auto bg-slate-950/95 text-white text-xs p-3.5 rounded-xl flex items-start gap-2.5 shadow-2xl border border-slate-700 z-30">
+          <div className="absolute top-14 left-3 right-3 max-w-lg mx-auto max-h-[calc(100%-4rem)] overflow-y-auto bg-slate-950/95 text-white text-xs p-3.5 rounded-xl flex items-start gap-2.5 shadow-2xl border border-slate-700 z-30">
             <HelpCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
             <div className="flex-1">
               <p className="font-bold text-amber-300">Trazado Independiente por Vuelta · Física Real F1</p>
@@ -3671,30 +3670,40 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           </div>
         )}
 
-        {/* Non-blocking Top Toast for Drawing Feedback (Errors & Saved Lap Confirmations) */}
-        {drawingError ? (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-rose-950/95 border border-rose-700 text-rose-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs max-w-[92%] shadow-xl z-30 pointer-events-none">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-            <p className="font-sans font-semibold leading-tight">{drawingError}</p>
-          </div>
-        ) : lapSavedNotice && phase === 'drawing' ? (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-emerald-950/95 border border-emerald-500/60 text-emerald-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs max-w-[92%] shadow-xl z-30 pointer-events-none">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            <p className="font-sans font-semibold leading-tight">{lapSavedNotice}</p>
-          </div>
-        ) : null}
-
-        {/* Dibujo indulgente: aviso PERSISTENTE del error del trazo conservado
-            (sigue visible cuando el toast temporal caduca, hasta corregirlo) */}
-        {strokeError && !drawingError && phase === 'drawing' && (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-rose-950/95 border border-rose-700 text-rose-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs max-w-[92%] shadow-xl z-30 pointer-events-none">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-            <p className="font-sans font-semibold leading-tight">
-              TRAZO CONSERVADO CON ERROR: {strokeError.message}
-            </p>
-          </div>
-        )}
       </div>
+
+      {/* Banda de avisos EN FLUJO (errores de dibujo, vuelta guardada y error
+          persistente del trazo conservado). Antes vivían como overlay
+          absoluto (top-14) dentro del viewport y en viewports cortos —el
+          iframe del portfolio— tapaban los botones superiores y hasta el
+          botón «¡COMENZAR LA CARRERA!». En flujo, entre el viewport y el
+          dock, desplazan el contenido y NUNCA cubren un control ni el CTA,
+          a cualquier altura de pantalla. */}
+      {(drawingError || (lapSavedNotice && phase === 'drawing') || (strokeError && phase === 'drawing')) && (
+        <div className="w-full mt-1.5 shrink-0">
+          {drawingError ? (
+            <div className="flex items-center gap-2 bg-rose-950/95 border border-rose-700 text-rose-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs shadow-xl">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <p className="font-sans font-semibold leading-tight">{drawingError}</p>
+            </div>
+          ) : strokeError && phase === 'drawing' ? (
+            /* Dibujo indulgente: aviso PERSISTENTE del error del trazo
+               conservado (sigue visible cuando el toast temporal caduca,
+               hasta corregirlo o borrar el trazo). */
+            <div className="flex items-center gap-2 bg-rose-950/95 border border-rose-700 text-rose-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs shadow-xl">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <p className="font-sans font-semibold leading-tight">
+                TRAZO CONSERVADO CON ERROR: {strokeError.message}
+              </p>
+            </div>
+          ) : lapSavedNotice && phase === 'drawing' ? (
+            <div className="flex items-center gap-2 bg-emerald-950/95 border border-emerald-500/60 text-emerald-100 px-3.5 py-2 rounded-lg text-[11px] sm:text-xs shadow-xl">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <p className="font-sans font-semibold leading-tight">{lapSavedNotice}</p>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Unified Bottom Telemetry & Controls Dock */}
       <div className="w-full mt-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs z-10 shadow-xl shrink-0">
@@ -3727,6 +3736,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   : `${activePlayer?.name || 'Piloto'} · V${activeDrawingLapNumber}/${totalLaps}`
               : `${players.find((p) => p.id === activeCarObj?.playerId)?.name || 'Carrera'}`}
           </span>
+          {/* Sector progress during drawing (in-flow: it used to be a pill
+              floating over the track, hiding track labels like «RECTA 359») */}
+          {phase === 'drawing' && !isDrawingBlockedByReady && (
+            <span
+              className="font-mono font-bold text-cyan-300 bg-slate-900 border border-cyan-500/40 rounded-md px-1.5 py-0.5 text-[11px] whitespace-nowrap"
+              title="Sectores superados en esta vuelta"
+            >
+              S{drawingSectorProgress}/{track.checkpoints.length}
+            </span>
+          )}
         </div>
 
         {/* Middle: Live Speedometer / Tactical Corner Coaching */}
@@ -3748,15 +3767,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 })()}
               </span>
             ) : isDrawingBlockedByReady ? (
-              <span className="text-[11px] text-emerald-400 font-bold">
+              <span className="text-[11px] text-emerald-400 font-bold leading-snug text-center">
                 Revisa cada vuelta (V1..V{totalLaps}) o pulsa ¡COMENZAR!
               </span>
             ) : activeDrawingLapNumber > 1 ? (
-              <p className="text-[11px] text-amber-300 font-semibold text-center truncate">
+              <p className="text-[11px] text-amber-300 font-semibold text-center leading-snug">
                 Dibuja la Vuelta {activeDrawingLapNumber}/{totalLaps} desde la línea de meta
               </p>
             ) : (
-              <p className="text-[11px] text-amber-400 font-semibold text-center truncate">
+              <p className="text-[11px] text-amber-400 font-semibold text-center leading-snug">
                 {totalLaps > 1
                   ? `Dibuja las ${totalLaps} vueltas seguidas o vuelta a vuelta`
                   : 'Mira las velocidades en pista o pulsa «Vuelta Perfecta»'}

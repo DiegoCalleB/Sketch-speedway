@@ -13,6 +13,19 @@ import { checkSegmentCrossing, distToSegment } from './tracks';
 export const MIN_STROKE_POINTS = 12;
 /** Indulgencia ya existente: a esta distancia de la meta (o menos) el trazo se autocompleta. */
 export const FINISH_AUTOCOMPLETE_DISTANCE = 65;
+/**
+ * Ventana de aproximación (unidades de recorrido) con la que se juzga el
+ * SENTIDO del cruce de meta. Antes se usaba solo el último micro-segmento
+ * (sin normalizar): con trazos segmentados o retomados (ratón a tirones,
+ * dedo que corrige junto a la meta) ese segmento puede apuntar hacia atrás
+ * por puro jitter aunque la aproximación sea correcta, y la vuelta se
+ * rechazaba como «sentido contrario». Con la ventana, la dirección es la
+ * del tramo de llegada completo: un cruce realmente al revés sigue dando
+ * coseno ≈ −1 y se sigue rechazando.
+ */
+export const FINISH_DIRECTION_LOOKBACK = 40;
+/** Coseno mínimo de la dirección de llegada: por debajo, el cruce es al revés. */
+export const FINISH_DIRECTION_MIN_COS = -0.2;
 /** Distancia mínima (unidades del circuito) que retira un DESHACER sin checkpoints. */
 export const UNDO_STRETCH_MIN_DISTANCE = 90;
 /** Un DESHACER sin checkpoints nunca retira más de esta fracción del trazo. */
@@ -66,6 +79,57 @@ export function scanCheckpoints(
     }
   }
   return { crossed, lastCrossIdx };
+}
+
+/**
+ * Vector de aproximación a un punto del trazo: desde el punto situado
+ * ~`lookbackDistance` unidades de recorrido ANTES de `endIdx` hasta ese
+ * punto. Si el recorrido disponible es más corto, usa todo lo que haya;
+ * si el último tramo es degenerado, cae al último segmento disponible.
+ * Es la dirección «real» de llegada, inmune al jitter del segmento final.
+ */
+export function finishApproachVector(
+  points: Point[],
+  endIdx: number,
+  lookbackDistance: number = FINISH_DIRECTION_LOOKBACK
+): { x: number; y: number } {
+  const end = points[endIdx];
+  if (!end || endIdx <= 0) return { x: 0, y: 0 };
+  let acc = 0;
+  let startIdx = 0;
+  for (let i = endIdx; i >= 1; i--) {
+    acc += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    if (acc >= lookbackDistance) {
+      startIdx = i - 1;
+      break;
+    }
+  }
+  const start = points[startIdx];
+  const vec = { x: end.x - start.x, y: end.y - start.y };
+  if (Math.hypot(vec.x, vec.y) > 0.001) return vec;
+  // Recorrido degenerado (puntos repetidos): último segmento no nulo.
+  for (let i = endIdx; i >= 1; i--) {
+    const seg = { x: points[i].x - points[i - 1].x, y: points[i].y - points[i - 1].y };
+    if (Math.hypot(seg.x, seg.y) > 0.001) return seg;
+  }
+  return { x: 0, y: 0 };
+}
+
+/**
+ * Coseno entre la dirección de aproximación (ventana de
+ * FINISH_DIRECTION_LOOKBACK) y la dirección oficial de la parrilla.
+ * ≈ 1 llegando bien; ≈ −1 cruzando al revés. Sin evidencia (vector nulo)
+ * devuelve 1: no se castiga lo que no se puede juzgar.
+ */
+export function finishCrossingCos(
+  points: Point[],
+  crossIdx: number,
+  gridAngle: number
+): number {
+  const vec = finishApproachVector(points, crossIdx);
+  const len = Math.hypot(vec.x, vec.y);
+  if (len <= 0.001) return 1;
+  return (vec.x * Math.cos(gridAngle) + vec.y * Math.sin(gridAngle)) / len;
 }
 
 /**
@@ -126,12 +190,12 @@ export function validateStroke(rawPoints: Point[], track: Track): StrokeValidati
     return { kind: 'no_finish', points, checkpointsCrossed: crossed };
   }
 
-  const fP1 = points[finishCrossIdx - 1];
-  const fP2 = points[finishCrossIdx];
+  // Sentido del cruce juzgado con la ventana de aproximación completa, no
+  // con el último micro-segmento: un trazo segmentado/retomado puede cruzar
+  // la línea con un segmento final tembloroso y aun así llegar bien; un
+  // cruce realmente al revés mantiene el coseno ≈ −1 en toda la ventana.
   const gridAngle = track.startGrid[0].angle;
-  const dot =
-    (fP2.x - fP1.x) * Math.cos(gridAngle) + (fP2.y - fP1.y) * Math.sin(gridAngle);
-  if (dot < -0.2) {
+  if (finishCrossingCos(points, finishCrossIdx, gridAngle) < FINISH_DIRECTION_MIN_COS) {
     return { kind: 'reverse_finish', points, checkpointsCrossed: crossed, finishCrossIdx };
   }
 
