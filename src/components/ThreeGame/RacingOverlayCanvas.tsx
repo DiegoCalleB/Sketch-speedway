@@ -188,7 +188,7 @@ export const RacingOverlayCanvas: React.FC<RacingOverlayCanvasProps> = ({
           const shortName = car.name.length > 10 ? car.name.slice(0, 9) + '…' : car.name;
           const label = isCountingDown ? shortName : `${shortName} ${car.speedKmh}`;
 
-          ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+          ctx.font = '700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
           const textW = ctx.measureText(label).width;
           const boxW = textW + 18;
           const boxH = 18;
@@ -293,7 +293,7 @@ export const RacingOverlayCanvas: React.FC<RacingOverlayCanvasProps> = ({
           ctx.restore();
 
           // Initials inside badge
-          ctx.font = '800 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.font = '800 9px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
