@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useState, useCallback } from 'react';
 import { GamePhase, Track, Player, CarType, CarStats, AIArchetype, RaceResultItem } from '../types';
 import { motion } from 'motion/react';
-import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil, Sun, Sunset, Moon, CloudRain, CloudOff, Star } from 'lucide-react';
+import { Trophy, Users, Cpu, Sliders, Volume2, VolumeX, Play, RotateCcw, HelpCircle, Check, Flag, Car, Zap, Sparkles, Activity, Video, Globe, Swords, Copy, Wifi, WifiOff, Share2, Flame, Calendar, ChevronLeft, ChevronRight, Pencil, Sun, Sunset, Moon, CloudRain, CloudOff, Star } from 'lucide-react';
 import { audio } from '../utils/audio';
 import { useGameStore, CAR_LIVERY_PALETTE } from '../store/gameStore';
 import { PWAInstallButton } from './PWAControls';
@@ -62,6 +62,7 @@ import {
   type ChallengePayload,
   type DailyStreak
 } from '../utils/viral';
+import { drawingProgressText, parseRoomInviteFromHash } from '../utils/onlineUi';
 
 interface GameUIProps {
   phase: GamePhase;
@@ -179,6 +180,19 @@ export const GameUI: React.FC<GameUIProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A room invite link (#sala=XXXX) opens the online hub on the rooms tab
+  // with the code already filled in, ready to join in one tap.
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
+  React.useEffect(() => {
+    const code = parseRoomInviteFromHash(window.location.hash);
+    if (code) {
+      setPendingInviteCode(code);
+      setOnlineHubTab('multiplayer');
+      setOnlineHubOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Remember the track actually being played, so the next visit (and
   // «¡JUGAR YA!») resumes there instead of always landing on Óvalo.
   React.useEffect(() => {
@@ -187,6 +201,24 @@ export const GameUI: React.FC<GameUIProps> = ({
     }
   }, [phase, selectedTrack.id]);
   const [publishedEntry, setPublishedEntry] = useState<LeaderboardEntry | null>(null);
+  const [publishFailed, setPublishFailed] = useState(false);
+  const [publishRetrying, setPublishRetrying] = useState(false);
+  const lastRecordPayloadRef = React.useRef<Parameters<typeof submitLeaderboardRecord>[0] | null>(
+    null
+  );
+
+  const handleRetryPublishRecord = () => {
+    const payload = lastRecordPayloadRef.current;
+    if (!payload || publishRetrying) return;
+    setPublishRetrying(true);
+    submitLeaderboardRecord(payload).then((saved) => {
+      setPublishRetrying(false);
+      if (saved) {
+        setPublishedEntry(saved);
+        setPublishFailed(false);
+      }
+    });
+  };
   const [copiedChallenge, setCopiedChallenge] = useState(false);
   const [activeOnlineRoom, setActiveOnlineRoom] = useState<OnlineRoomState | null>(null);
 
@@ -270,7 +302,7 @@ export const GameUI: React.FC<GameUIProps> = ({
         if (humanPlayer) {
           const evalMetrics = computeTelemetryEvaluation(humanPlayer.drawnPath, selectedTrack);
           const regInfo = getRegionByCode(playerRegion);
-          submitLeaderboardRecord({
+          const recordPayload = {
             trackId: selectedTrack.id,
             driverName: humanPlayer.name,
             regionCode: regInfo.code,
@@ -283,8 +315,18 @@ export const GameUI: React.FC<GameUIProps> = ({
             topSpeedKmh: Math.min(368, Math.round(evalMetrics.maxSpeed * 46)),
             weather,
             ghostPath: humanPlayer.drawnPath
-          }).then((saved) => {
-            if (saved) setPublishedEntry(saved);
+          };
+          lastRecordPayloadRef.current = recordPayload;
+          setPublishFailed(false);
+          submitLeaderboardRecord(recordPayload).then((saved) => {
+            if (saved) {
+              setPublishedEntry(saved);
+              setPublishFailed(false);
+            } else {
+              // Honest failure (C3): no server, no silent loss — the player
+              // is told and can retry; the local record is already saved.
+              setPublishFailed(true);
+            }
           });
 
           // Stars for this track (calibrated vs the game's perfect-lap guide,
@@ -872,6 +914,8 @@ export const GameUI: React.FC<GameUIProps> = ({
           }
         }}
         onClose={() => setOnlineHubOpen(false)}
+        initialJoinCode={pendingInviteCode}
+        onInviteConsumed={() => setPendingInviteCode(null)}
         onStartGhostChallenge={handleStartGhostChallenge}
         onOnlineRoomDrawingStart={handleOnlineRoomDrawingStart}
         onOnlineRoomRaceStart={handleOnlineRoomRaceStart}
@@ -1910,6 +1954,12 @@ export const GameUI: React.FC<GameUIProps> = ({
                       );
                     })}
                   </div>
+                  <div className="w-full text-[11px] font-bold text-slate-300">
+                    {drawingProgressText(
+                      activeOnlineRoom.players.filter((rp) => rp.pathSubmitted || rp.ready).length,
+                      activeOnlineRoom.players.length
+                    )}
+                  </div>
                 </>
               ) : activeChallengeEntry ? (
                 <div className="flex items-center justify-between w-full gap-2">
@@ -2119,6 +2169,29 @@ export const GameUI: React.FC<GameUIProps> = ({
                       {copiedChallenge ? '¡Copiado!' : 'Copiar Reto'}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {/* Honest publish failure: the time exists locally, the ranking never saw it */}
+              {!publishedEntry && publishFailed && (
+                <div className="max-w-2xl mx-auto w-full bg-rose-500/10 border border-rose-500/40 rounded-xl p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <WifiOff className="w-4 h-4 text-rose-300 shrink-0" />
+                    <p className="text-xs font-bold text-rose-100">
+                      Sin conexión: tu tiempo no se ha publicado en el ranking mundial. Tu récord
+                      queda guardado en este dispositivo.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRetryPublishRecord}
+                    disabled={publishRetrying}
+                    className={`px-3 py-1.5 rounded-lg bg-rose-500 text-white font-extrabold text-[11px] ${
+                      publishRetrying ? 'opacity-50 cursor-wait' : 'hover:bg-rose-400 cursor-pointer'
+                    }`}
+                  >
+                    {publishRetrying ? 'Reintentando…' : 'Reintentar'}
+                  </button>
                 </div>
               )}
 
