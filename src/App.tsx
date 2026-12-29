@@ -4,6 +4,7 @@ import { TRACKS } from './utils/tracks';
 import { GameUI } from './components/GameUI';
 import { OfflineIndicator } from './components/PWAControls';
 import { audio } from './utils/audio';
+import { scheduleChunkPrefetch } from './utils/prefetch';
 
 // Code-splitting (Fase 6): GameCanvas is the ONLY entry point to three.js /
 // R3F / drei in the whole graph (verified: `three` is imported solely by
@@ -13,8 +14,9 @@ import { audio } from './utils/audio';
 // the chunk behind this Suspense fallback — after which GameCanvas' own
 // SceneWarmupGate takes over exactly as before (the gate lives INSIDE the
 // chunk, so the split cannot leave it without a compiled scene).
+const importGameCanvas = () => import('./components/GameCanvas');
 const GameCanvas = lazy(() =>
-  import('./components/GameCanvas').then((m) => ({ default: m.GameCanvas }))
+  importGameCanvas().then((m) => ({ default: m.GameCanvas }))
 );
 
 export default function App() {
@@ -33,6 +35,17 @@ export default function App() {
     setRaceResults,
     restartGame
   } = useGameStore();
+
+  // Impacto inicial (medido en la auditoría §42): el chunk 3D empezaba a
+  // descargarse solo al tocar «¡JUGAR YA!», y la espera de red+parseo caía
+  // entera tras el toque. Mientras el visitante lee el menú, el chunk se
+  // descarga en tiempo ocioso; al tocar, React.lazy resuelve desde caché.
+  // No monta el componente ni cambia ningún comportamiento.
+  useEffect(() => {
+    if (phase === 'menu' || phase === 'car_selection') {
+      scheduleChunkPrefetch(importGameCanvas);
+    }
+  }, [phase]);
 
   // Synchronously unlock WebAudio on the very first touch/click so iPhone Safari & Android Chrome play F1 engine audio reliably
   useEffect(() => {
@@ -100,6 +113,13 @@ export default function App() {
                 </div>
                 <div className="text-slate-400 text-xs sm:text-sm">
                   Cargando el circuito…
+                </div>
+                {/* Barra indeterminada: continuidad visual con la puerta de
+                    carga de GameCanvas (mismo gradiente y grosor) mientras
+                    el chunk 3D llega; si el prefetch ya lo descargó, este
+                    fallback apenas se ve. */}
+                <div className="w-48 sm:w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full w-1/3 bg-gradient-to-r from-cyan-400 to-emerald-400 rounded-full animate-load-slide" />
                 </div>
               </div>
             }
