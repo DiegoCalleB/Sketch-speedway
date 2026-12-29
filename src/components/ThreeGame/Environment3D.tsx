@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Track, Player, RaceCarState, WeatherCondition } from '../../types';
 import { getTrackBankingProfile, getTrackSurfaceInfo } from '../../utils/tracks';
+import { landmarkForTrack } from '../../utils/landmarks';
 import { LightingPreset } from './SceneAtmosphere';
 import {
   TREE_PART_SPECS,
@@ -16,6 +17,174 @@ import {
   TreePartKind,
   TreePartLocal
 } from '../../utils/envInstances';
+
+// ---------------------------------------------------------------------------
+// TrackLandmarkView (Puerto B) — one cheap landmark per circuit at its
+// verified infield anchor (utils/landmarks.ts). A handful of primitive
+// meshes (4–7) with saturated accent colours so the landmark also reads
+// from the top-down drawing view. Scene axes here: x = track x,
+// y = 500 − track y, z = up (standing cylinders rotate X by 90°).
+// ---------------------------------------------------------------------------
+const TrackLandmarkView: React.FC<{ track: Track; isNightOrSunset: boolean }> = ({
+  track,
+  isNightOrSunset
+}) => {
+  const lm = landmarkForTrack(track.id);
+  if (!lm) return null;
+  const glow = isNightOrSunset ? 1.6 : 0.35;
+  return (
+    <group position={[lm.x, 500 - lm.y, 0]}>
+      {lm.kind === 'speedway-tower' && (
+        <group>
+          <mesh position={[0, 0, 7]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[2.6, 3.4, 14, 12]} />
+            <meshStandardMaterial color="#e2e8f0" roughness={0.55} />
+          </mesh>
+          <mesh position={[0, 0, 15]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[7, 7, 2.6, 20]} />
+            <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.4} />
+          </mesh>
+          <mesh position={[0, 0, 16.8]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[7.6, 7.6, 1, 20]} />
+            <meshStandardMaterial color="#dc2626" roughness={0.45} />
+          </mesh>
+          <mesh position={[0, 0, 20]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.22, 0.3, 5.5, 6]} />
+            <meshStandardMaterial color="#94a3b8" roughness={0.35} metalness={0.7} />
+          </mesh>
+        </group>
+      )}
+      {lm.kind === 'jarama-tower' && (
+        <group>
+          <mesh position={[0, 0, 1.5]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[4.6, 5.6, 3, 10]} />
+            <meshStandardMaterial color="#eae4d8" roughness={0.8} />
+          </mesh>
+          <mesh position={[0, 0, 8]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[2.6, 3.8, 10, 10]} />
+            <meshStandardMaterial color="#eae4d8" roughness={0.8} />
+          </mesh>
+          <mesh position={[0, 0, 14.2]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[6.6, 6.6, 2.4, 14]} />
+            <meshPhysicalMaterial color="#172536" roughness={0.08} metalness={0.85} clearcoat={1} />
+          </mesh>
+          <mesh position={[0, 0, 12.6]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[7.05, 7.05, 0.8, 14]} />
+            <meshStandardMaterial color="#dc2626" roughness={0.5} />
+          </mesh>
+          <mesh position={[0, 0, 15.9]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[7.3, 6.9, 1, 14]} />
+            <meshStandardMaterial color="#eae4d8" roughness={0.8} />
+          </mesh>
+        </group>
+      )}
+      {lm.kind === 'forest-bridge' && (
+        <group>
+          {[-9, 9].map((px) => (
+            <mesh key={`post-${px}`} position={[px, 0, 3.5]} castShadow>
+              <boxGeometry args={[1.4, 4.4, 7]} />
+              <meshStandardMaterial color="#78350f" roughness={0.85} />
+            </mesh>
+          ))}
+          <mesh position={[0, 0, 7.4]} castShadow>
+            <boxGeometry args={[26, 4.6, 1.1]} />
+            <meshStandardMaterial color="#92400e" roughness={0.8} />
+          </mesh>
+          {[-13.5, 13.5].map((px) => (
+            <mesh key={`ramp-${px}`} position={[px, 0, 3.4]} rotation={[0, px < 0 ? 0.5 : -0.5, 0]} castShadow>
+              <boxGeometry args={[9, 4.4, 0.9]} />
+              <meshStandardMaterial color="#a16207" roughness={0.85} />
+            </mesh>
+          ))}
+          <mesh position={[0, 0, 9.6]}>
+            <boxGeometry args={[26, 0.35, 2.6]} />
+            <meshStandardMaterial color="#dc2626" roughness={0.55} />
+          </mesh>
+        </group>
+      )}
+      {lm.kind === 'madring-arch' && (
+        <group>
+          <mesh position={[0, 0, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <torusGeometry args={[13, 0.85, 8, 28, Math.PI]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.3} metalness={0.75} />
+          </mesh>
+          <mesh position={[0, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[12.1, 0.28, 6, 24, Math.PI]} />
+            <meshStandardMaterial
+              color="#f59e0b"
+              emissive="#f59e0b"
+              emissiveIntensity={glow}
+              roughness={0.4}
+            />
+          </mesh>
+          {[-11, 12].map((px, i) => (
+            <mesh key={`tower-${i}`} position={[px, -21, i === 0 ? 15 : 12]} castShadow>
+              <boxGeometry args={[6.4, 6.4, i === 0 ? 30 : 24]} />
+              <meshStandardMaterial color="#1e3a5f" roughness={0.25} metalness={0.6} />
+            </mesh>
+          ))}
+        </group>
+      )}
+      {lm.kind === 'monaco-casino' && (
+        <group>
+          <mesh position={[0, 0, 5]} castShadow receiveShadow>
+            <boxGeometry args={[30, 14, 10]} />
+            <meshStandardMaterial color="#f5efe0" roughness={0.65} />
+          </mesh>
+          <mesh position={[0, 0, 10.6]} castShadow>
+            <boxGeometry args={[32, 16, 1.2]} />
+            <meshStandardMaterial color="#334155" roughness={0.5} />
+          </mesh>
+          <mesh position={[0, 0, 11.2]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <sphereGeometry args={[6, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2]} />
+            <meshStandardMaterial color="#d97706" roughness={0.25} metalness={0.9} />
+          </mesh>
+          {[-13.5, 13.5].map((px) => (
+            <group key={`turret-${px}`} position={[px, 0, 0]}>
+              <mesh position={[0, 0, 6]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <cylinderGeometry args={[2.6, 2.6, 12, 10]} />
+                <meshStandardMaterial color="#f5efe0" roughness={0.65} />
+              </mesh>
+              <mesh position={[0, 0, 13.4]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <coneGeometry args={[3.4, 3.2, 10]} />
+                <meshStandardMaterial color="#b91c1c" roughness={0.5} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+      )}
+      {lm.kind === 'monza-gate' && (
+        <group>
+          {[-9.5, 9.5].map((px) => (
+            <mesh key={`pillar-${px}`} position={[px, 0, 7.5]} castShadow>
+              <boxGeometry args={[3, 3.4, 15]} />
+              <meshStandardMaterial color="#d6cdbb" roughness={0.8} />
+            </mesh>
+          ))}
+          <mesh position={[0, 0, 15.8]} castShadow>
+            <boxGeometry args={[22.5, 4, 2.6]} />
+            <meshStandardMaterial color="#d6cdbb" roughness={0.8} />
+          </mesh>
+          <mesh position={[0, 0, 12.4]}>
+            <boxGeometry args={[17, 0.35, 3.4]} />
+            <meshStandardMaterial
+              color="#dc2626"
+              emissive="#dc2626"
+              emissiveIntensity={glow * 0.5}
+              roughness={0.55}
+            />
+          </mesh>
+          {[-14.5, 14.5].map((px) => (
+            <mesh key={`cypress-${px}`} position={[px, 0, 4.6]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+              <coneGeometry args={[1.9, 9.2, 8]} />
+              <meshStandardMaterial color="#14532d" roughness={0.9} />
+            </mesh>
+          ))}
+        </group>
+      )}
+    </group>
+  );
+};
 
 interface Environment3DProps {
   track: Track;
@@ -1608,6 +1777,10 @@ export const Environment3D: React.FC<Environment3DProps> = ({
 
       {/* Pit Complex & Terraced Spectator Grandstands */}
       {staticGrandstands}
+
+      {/* Identidad por circuito (Puerto B): un landmark barato por pista en
+          su ancla de infield verificada (utils/landmarks) */}
+      <TrackLandmarkView track={track} isNightOrSunset={isNightOrSunset} />
 
       {/* Animated Grandstand Spectator Camera Flashes */}
       <instancedMesh
