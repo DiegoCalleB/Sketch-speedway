@@ -100,6 +100,32 @@ class OnlineMultiplayerClient {
     this.connect();
   }
 
+  /**
+   * User pressed "Reintentar": drop any half-open/stuck socket and dial again
+   * immediately instead of waiting for the backoff timer. Client-side only.
+   */
+  forceReconnect() {
+    this.connectionWanted = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws && this.ws.readyState !== WebSocket.OPEN) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    if (this.connected) {
+      this.connected = false;
+      this.emit({ type: 'connection:status' });
+    }
+    this.connect();
+  }
+
   /** Hub closed: drop the socket unless we are inside a room (race in progress). */
   releaseConnection() {
     if (this.currentRoom) return;

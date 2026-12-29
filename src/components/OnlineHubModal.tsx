@@ -13,7 +13,11 @@ import {
   MapPin,
   Sparkles,
   X,
-  Search
+  Search,
+  Share2,
+  WifiOff,
+  ArrowLeft,
+  ArrowRight
 } from 'lucide-react';
 import { CarType, LightingPreset, Point, Track, WeatherCondition } from '../types';
 import {
@@ -28,6 +32,19 @@ import {
 } from '../utils/onlineMultiplayer';
 import { CAR_LIVERY_PALETTE, CAR_STATS } from '../store/gameStore';
 import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
+import {
+  HOST_START_MICROTEXT,
+  OFFLINE_BAND_TEXT,
+  buildRoomInviteShareText,
+  buildRoomInviteUrl,
+  classifyRoomError,
+  connectionUiState,
+  guestWaitingLine,
+  isValidRoomCode,
+  lobbyStatusLine,
+  normalizeRoomCode,
+  weatherLabelEs
+} from '../utils/onlineUi';
 import { audio } from '../utils/audio';
 
 interface OnlineHubModalProps {
@@ -49,6 +66,9 @@ interface OnlineHubModalProps {
     color: string;
   }) => void;
   onClose: () => void;
+  /** Room code arriving from an invite link (#sala=XXXX), if any. */
+  initialJoinCode?: string | null;
+  onInviteConsumed?: () => void;
   onStartGhostChallenge: (entry: LeaderboardEntry, targetTrack: Track) => void;
   onOnlineRoomDrawingStart: (room: OnlineRoomState, localClientId: string) => void;
   onOnlineRoomRaceStart: (room: OnlineRoomState, localClientId: string) => void;
@@ -68,6 +88,8 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
   weather,
   onUpdateProfile,
   onClose,
+  initialJoinCode = null,
+  onInviteConsumed,
   onStartGhostChallenge,
   onOnlineRoomDrawingStart,
   onOnlineRoomRaceStart
@@ -89,6 +111,51 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>(onlineClient.publicRooms);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [roomError, setRoomError] = useState<string | null>(null);
+
+  // Guided rooms flow (Option B): step 1 choose · step 2 your room · lobby.
+  const [roomStep, setRoomStep] = useState<1 | 2>(1);
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteFeedback, setInviteFeedback] = useState<string | null>(null);
+  // Step-2 draft: the room is configured HERE, not silently inherited.
+  const [draftTrackId, setDraftTrackId] = useState<string>(selectedTrack.id);
+  const [draftLaps, setDraftLaps] = useState<number>(totalLaps);
+  const [draftWeather, setDraftWeather] = useState<WeatherCondition>(weather);
+  const [draftEditing, setDraftEditing] = useState<boolean>(false);
+
+  // Honest connection state: "CONECTANDO..." only gets a grace window,
+  // then the UI must admit there is no connection and offer a retry.
+  const [connectAttemptAt, setConnectAttemptAt] = useState<number>(() => Date.now());
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (isOpen && !wsConnected) {
+      const id = window.setInterval(() => setNowTick(Date.now()), 500);
+      return () => window.clearInterval(id);
+    }
+  }, [isOpen, wsConnected]);
+
+  const connState = connectionUiState(wsConnected, nowTick - connectAttemptAt);
+  const onlineReady = connState === 'online';
+
+  const handleRetryConnection = () => {
+    setConnectAttemptAt(Date.now());
+    setNowTick(Date.now());
+    onlineClient.forceReconnect();
+    audio.playBeep(520, 0.06, 'sine');
+  };
+
+  // An invite link (#sala=XXXX) lands here with the code already filled in.
+  useEffect(() => {
+    if (isOpen && initialJoinCode && isValidRoomCode(initialJoinCode)) {
+      setInviteCode(initialJoinCode);
+      setJoinCodeInput(initialJoinCode);
+      setActiveTab('multiplayer');
+      setRoomStep(1);
+      setRoomError(null);
+      onInviteConsumed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialJoinCode]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -124,6 +191,8 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
   // solo play never triggers a reconnect loop (critical inside Capacitor).
   useEffect(() => {
     if (isOpen) {
+      setConnectAttemptAt(Date.now());
+      setNowTick(Date.now());
       onlineClient.ensureConnected();
     } else {
       onlineClient.releaseConnection();
@@ -179,22 +248,57 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
     onStartGhostChallenge(found, targetTrack);
   };
 
+  const goToCreateStep = () => {
+    // The step-2 draft starts from the current setup, but from here on the
+    // host sees and owns it: nothing is inherited in silence anymore.
+    setDraftTrackId(selectedTrack.id);
+    setDraftLaps(totalLaps);
+    setDraftWeather(weather);
+    setDraftEditing(false);
+    setRoomError(null);
+    setRoomStep(2);
+    audio.playBeep(480, 0.05, 'sine');
+  };
+
   const handleCreateOnlineRoom = () => {
+    if (!onlineReady) return;
     setRoomError(null);
     onlineClient.createRoom({
       playerName: playerName || 'Piloto F1',
       regionCode: playerRegion,
       carType: playerCarType,
       color: playerColor,
-      trackId: selectedTrack.id,
-      totalLaps,
+      trackId: draftTrackId,
+      totalLaps: draftLaps,
       lightingPreset,
-      weather
+      weather: draftWeather
     });
     audio.playBeep(520, 0.08, 'sine');
   };
 
+  const handleShareInvite = async (code: string) => {
+    const url = buildRoomInviteUrl(code);
+    const text = buildRoomInviteShareText(code);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: 'Draw Race — Te espero en mi sala', text, url: url || undefined });
+        setInviteFeedback('¡Invitación compartida!');
+      } else if (url && navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        setInviteFeedback('¡Enlace de invitación copiado! Pégalo donde quieras.');
+      } else {
+        setInviteFeedback(`Comparte este código: ${normalizeRoomCode(code)}`);
+      }
+    } catch {
+      // User cancelled the share sheet: not an error, say nothing.
+      return;
+    }
+    audio.playBeep(660, 0.06, 'sine');
+    setTimeout(() => setInviteFeedback(null), 3000);
+  };
+
   const handleJoinOnlineRoom = (codeToJoin: string) => {
+    if (!onlineReady) return;
     const clean = codeToJoin.trim().toUpperCase();
     if (!clean) return;
     setRoomError(null);
@@ -225,13 +329,23 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                 <span>RED MUNDIAL Y REGIONAL</span>
                 <span
                   className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md border ${
-                    wsConnected
+                    connState === 'online'
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : connState === 'connecting'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                   }`}
                 >
-                  <Wifi className="w-3 h-3" />
-                  {wsConnected ? 'ONLINE EN VIVO' : 'CONECTANDO...'}
+                  {connState === 'offline' ? (
+                    <WifiOff className="w-3 h-3" />
+                  ) : (
+                    <Wifi className="w-3 h-3" />
+                  )}
+                  {connState === 'online'
+                    ? 'ONLINE EN VIVO'
+                    : connState === 'connecting'
+                      ? 'CONECTANDO...'
+                      : 'SIN CONEXIÓN'}
                 </span>
               </h2>
               <p className="text-slate-400 text-[11px]">
@@ -269,6 +383,9 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                 placeholder="Tu nombre"
                 className="bg-transparent text-white font-bold text-xs focus:outline-none w-28 sm:w-36"
               />
+              <span className="hidden md:inline text-[10px] text-slate-500">
+                Así te verán tus amigos
+              </span>
             </div>
 
             <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1">
@@ -330,6 +447,22 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
 
         {/* BODY CONTENT */}
         <div className="p-3 sm:p-4 overflow-y-auto flex-1 flex flex-col gap-3">
+          {/* HONEST OFFLINE BLOCK: no eternal "CONECTANDO...", a way out exists */}
+          {connState === 'offline' && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-rose-200 text-xs font-bold">
+                <WifiOff className="w-4 h-4 shrink-0" />
+                <span>{OFFLINE_BAND_TEXT}</span>
+              </div>
+              <button
+                onClick={handleRetryConnection}
+                className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Reintentar
+              </button>
+            </div>
+          )}
           {activeTab === 'leaderboard' ? (
             <>
               {/* DIRECT CHALLENGE CODE BAR */}
@@ -553,164 +686,385 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
             /* TAB 2: REAL-TIME CROSS-DEVICE ONLINE MULTIPLAYER ROOMS */
             <div className="flex flex-col gap-3">
               {roomError && (
-                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-bold">
-                  {roomError}
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 flex flex-col gap-2">
+                  <span className="text-rose-300 text-xs font-bold">{roomError}</span>
+                  {classifyRoomError(roomError) !== 'other' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        onClick={goToCreateStep}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-[11px] cursor-pointer"
+                      >
+                        Crear mi sala
+                      </button>
+                      {classifyRoomError(roomError) === 'full' && (
+                        <button
+                          onClick={() => {
+                            setRoomError(null);
+                            setRoomStep(1);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Ver salas públicas
+                        </button>
+                      )}
+                      <span className="text-[11px] text-rose-200/80">
+                        {classifyRoomError(roomError) === 'not_found'
+                          ? 'Revisa el código con tu amigo o crea tú una sala.'
+                          : 'Prueba con una sala pública o crea la tuya.'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
               {!room ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {/* CREATE OR JOIN BY CODE */}
-                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3">
-                    <div>
-                      <h3 className="text-white font-bold text-sm flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-cyan-400" />
-                        Crear o Unirse a Sala Online
-                      </h3>
-                      <p className="text-slate-400 text-xs mt-1">
-                        Juega en tiempo real con amigos aunque cada uno esté en su propio móvil, tablet u ordenador en cualquier lugar.
-                      </p>
-                    </div>
-
-                    {/* Car & Color selector for Online Room */}
-                    <div className="flex flex-col gap-2 bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                      <span className="text-[10px] font-mono text-slate-400 uppercase">
-                        Tu Monoplaza Online:
-                      </span>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(['balanced', 'speedster', 'drifter'] as CarType[]).map((cType) => (
-                          <button
-                            key={cType}
-                            onClick={() =>
-                              onUpdateProfile({
-                                name: playerName,
-                                regionCode: playerRegion,
-                                carType: cType,
-                                color: playerColor
-                              })
-                            }
-                            className={`px-2 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                              playerCarType === cType
-                                ? 'bg-slate-800 border-cyan-400 text-white'
-                                : 'bg-slate-950 border-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {CAR_STATS[cType].name}
-                          </button>
-                        ))}
+                <>
+                  {/* INVITE LINK LANDING: the code arrives already filled in */}
+                  {inviteCode && (
+                    <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-400/50 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Share2 className="w-4 h-4 text-cyan-300 shrink-0" />
+                        <p className="text-xs text-cyan-100 font-bold">
+                          Te han invitado a la sala{' '}
+                          <span className="font-mono text-cyan-300">{inviteCode}</span>. Ya tienes el
+                          código puesto: solo falta entrar.
+                        </p>
                       </div>
-                      <div className="flex items-center gap-1.5 pt-1">
-                        {CAR_LIVERY_PALETTE.map((opt) => (
-                          <button
-                            key={opt.id}
-                            onClick={() =>
-                              onUpdateProfile({
-                                name: playerName,
-                                regionCode: playerRegion,
-                                carType: playerCarType,
-                                color: opt.hex
-                              })
-                            }
-                            className={`w-5 h-5 rounded-full border-2 cursor-pointer ${
-                              playerColor.toLowerCase() === opt.hex.toLowerCase()
-                                ? 'border-white scale-110'
-                                : 'border-transparent opacity-75'
-                            }`}
-                            style={{ backgroundColor: opt.hex }}
-                          />
-                        ))}
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={handleCreateOnlineRoom}
-                      className={`w-full py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-md`}
-                    >
-                      <Play className="w-4 h-4 fill-current" />
-                      Crear Sala Online Nueva
-                    </button>
-
-                    <div className="border-t border-slate-800 pt-2.5 flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={joinCodeInput}
-                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                        placeholder="CÓDIGO DE SALA (4 letras)"
-                        maxLength={6}
-                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono font-bold text-cyan-300 uppercase focus:outline-none focus:border-cyan-400"
-                      />
                       <button
-                        onClick={() => handleJoinOnlineRoom(joinCodeInput)}
-                        className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+                        onClick={() => handleJoinOnlineRoom(inviteCode)}
+                        disabled={!onlineReady}
+                        className={`px-3.5 py-2 rounded-lg bg-cyan-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 ${
+                          onlineReady ? 'hover:bg-cyan-300 cursor-pointer' : 'opacity-40 cursor-not-allowed'
+                        }`}
                       >
-                        Unirse
+                        Unirme a la sala {inviteCode}
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  </div>
+                  )}
 
-                  {/* ACTIVE PUBLIC ROOMS LIST */}
-                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-white font-bold text-sm flex items-center gap-2">
-                        <Users className="w-4 h-4 text-emerald-400" />
-                        Salas Públicas Activas ({publicRooms.length})
-                      </h3>
-                      <button
-                        onClick={loadLeaderboard}
-                        className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        Actualizar
-                      </button>
-                    </div>
+                  {roomStep === 1 ? (
+                    <div className="flex flex-col gap-3">
+                      {/* STEP 1 · HOW DO YOU WANT TO PLAY? */}
+                      <div>
+                        <span className="text-[10px] font-mono font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-2 py-0.5 rounded-md uppercase">
+                          Paso 1 · ¿Cómo quieres jugar?
+                        </span>
+                        <h3 className="text-white font-extrabold text-base sm:text-lg mt-2">
+                          Juega con amigos, cada uno en su móvil
+                        </h3>
+                        <p className="text-slate-400 text-xs mt-0.5">
+                          Crea una sala y comparte el código, o entra en la de un amigo. Hasta 4
+                          pilotos por sala, cada uno desde su dispositivo.
+                        </p>
+                      </div>
 
-                    {publicRooms.length === 0 ? (
-                      <div className="flex-1 flex flex-col items-center justify-center text-center p-6 border border-dashed border-slate-800 rounded-xl text-slate-400 text-xs gap-2">
-                        <Wifi className="w-6 h-6 text-slate-600" />
-                        <span>
-                          No hay salas abiertas en este instante. ¡Pulsa <strong>Crear Sala Online Nueva</strong> y comparte el código de 4 letras con tus amigos!
+                      {/* YOUR PILOT NAME, WITH ITS WHY (asked once, lives in the profile) */}
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5">
+                        <label className="text-[11px] font-bold text-slate-300">
+                          Tu nombre de piloto
+                        </label>
+                        <input
+                          type="text"
+                          value={playerName}
+                          maxLength={22}
+                          onChange={(e) =>
+                            onUpdateProfile({
+                              name: e.target.value,
+                              regionCode: playerRegion,
+                              carType: playerCarType,
+                              color: playerColor
+                            })
+                          }
+                          placeholder="Tu nombre"
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-bold text-white focus:outline-none focus:border-cyan-400 w-full sm:w-64"
+                        />
+                        <span className="text-[11px] text-slate-500">
+                          Así te verán tus amigos en la sala y en el ranking.
                         </span>
                       </div>
-                    ) : (
-                      <div className="flex flex-col gap-2 max-h-[260px] overflow-y-auto">
-                        {publicRooms.map((r) => {
-                          const tk = tracks.find((t) => t.id === r.trackId);
-                          return (
-                            <div
-                              key={r.code}
-                              className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700"
-                            >
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono font-extrabold text-cyan-300 text-xs bg-cyan-500/15 border border-cyan-500/30 px-2 py-0.5 rounded">
-                                    {r.code}
-                                  </span>
-                                  <span className="font-bold text-white text-xs">
-                                    {tk ? tk.name.split('–')[0].trim() : r.trackId}
-                                  </span>
-                                  <span className="text-[10px] font-mono text-slate-400">
-                                    · {r.totalLaps}V
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-slate-400 mt-0.5">
-                                  Anfitrión: <strong className="text-slate-200">{r.hostName}</strong> ·{' '}
-                                  {r.playerCount}/4 pilotos
-                                </p>
-                              </div>
 
-                              <button
-                                onClick={() => handleJoinOnlineRoom(r.code)}
-                                className="px-3 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-xs cursor-pointer"
-                              >
-                                Entrar
-                              </button>
-                            </div>
-                          );
-                        })}
+                      {/* Car & Color selector (used by both create and join) */}
+                      <div className="flex flex-col gap-2 bg-slate-950 border border-slate-800 rounded-xl p-3">
+                        <span className="text-[10px] font-mono text-slate-400 uppercase">
+                          Tu Monoplaza Online:
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['balanced', 'speedster', 'drifter'] as CarType[]).map((cType) => (
+                            <button
+                              key={cType}
+                              onClick={() =>
+                                onUpdateProfile({
+                                  name: playerName,
+                                  regionCode: playerRegion,
+                                  carType: cType,
+                                  color: playerColor
+                                })
+                              }
+                              className={`px-2 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                                playerCarType === cType
+                                  ? 'bg-slate-800 border-cyan-400 text-white'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {CAR_STATS[cType].name}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-1">
+                          {CAR_LIVERY_PALETTE.map((opt) => (
+                            <button
+                              key={opt.id}
+                              onClick={() =>
+                                onUpdateProfile({
+                                  name: playerName,
+                                  regionCode: playerRegion,
+                                  carType: playerCarType,
+                                  color: opt.hex
+                                })
+                              }
+                              className={`w-5 h-5 rounded-full border-2 cursor-pointer ${
+                                playerColor.toLowerCase() === opt.hex.toLowerCase()
+                                  ? 'border-white scale-110'
+                                  : 'border-transparent opacity-75'
+                              }`}
+                              style={{ backgroundColor: opt.hex }}
+                            />
+                          ))}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                </div>
+
+                      {/* THE TWO BIG DOORS */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3">
+                          <div>
+                            <h4 className="text-white font-bold text-sm flex items-center gap-2">
+                              <Sparkles className="w-4 h-4 text-cyan-400" />
+                              Crear una sala
+                            </h4>
+                            <p className="text-slate-400 text-xs mt-1">
+                              Tú pones el circuito y compartes el código. Entran hasta 4 pilotos.
+                            </p>
+                          </div>
+                          <button
+                            onClick={goToCreateStep}
+                            className={`w-full py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md ${
+                              onlineReady ? 'cursor-pointer' : 'opacity-50 cursor-pointer'
+                            }`}
+                          >
+                            <Play className="w-4 h-4 fill-current" />
+                            Crear una sala
+                          </button>
+                        </div>
+
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3">
+                          <div>
+                            <h4 className="text-white font-bold text-sm flex items-center gap-2">
+                              <Users className="w-4 h-4 text-emerald-400" />
+                              Unirme con un código
+                            </h4>
+                            <p className="text-slate-400 text-xs mt-1">
+                              Si un amigo ya ha creado la sala, escribe aquí su código de 4 caracteres.
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={joinCodeInput}
+                              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                              placeholder="CÓDIGO DE SALA (4 caracteres)"
+                              maxLength={6}
+                              className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono font-bold text-cyan-300 uppercase focus:outline-none focus:border-cyan-400 min-w-0"
+                            />
+                            <button
+                              onClick={() => handleJoinOnlineRoom(joinCodeInput)}
+                              disabled={!onlineReady}
+                              className={`px-3.5 py-2 rounded-lg bg-slate-800 text-white font-bold text-xs ${
+                                onlineReady
+                                  ? 'hover:bg-slate-700 cursor-pointer'
+                                  : 'opacity-40 cursor-not-allowed'
+                              }`}
+                            >
+                              Unirme
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {connState === 'connecting' && (
+                        <p className="text-[11px] font-mono text-amber-300">
+                          Conectando con el servidor de salas…
+                        </p>
+                      )}
+
+                      {/* ACTIVE PUBLIC ROOMS LIST */}
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-white font-bold text-sm flex items-center gap-2">
+                            <Users className="w-4 h-4 text-emerald-400" />
+                            O entra en una sala abierta ({publicRooms.length})
+                          </h4>
+                          <button
+                            onClick={loadLeaderboard}
+                            className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Actualizar
+                          </button>
+                        </div>
+
+                        {publicRooms.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center p-6 border border-dashed border-slate-800 rounded-xl text-slate-400 text-xs gap-2">
+                            <Wifi className="w-6 h-6 text-slate-600" />
+                            <span>
+                              No hay salas abiertas en este instante. ¡Crea la tuya y comparte el
+                              código de 4 caracteres con tus amigos!
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2 max-h-[260px] overflow-y-auto">
+                            {publicRooms.map((r) => {
+                              const tk = tracks.find((t) => t.id === r.trackId);
+                              return (
+                                <div
+                                  key={r.code}
+                                  className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700"
+                                >
+                                  <div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono font-extrabold text-cyan-300 text-xs bg-cyan-500/15 border border-cyan-500/30 px-2 py-0.5 rounded">
+                                        {r.code}
+                                      </span>
+                                      <span className="font-bold text-white text-xs">
+                                        {tk ? tk.name.split('–')[0].trim() : r.trackId}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-slate-400">
+                                        · {r.totalLaps}V
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 mt-0.5">
+                                      Anfitrión:{' '}
+                                      <strong className="text-slate-200">{r.hostName}</strong> ·{' '}
+                                      {r.playerCount}/4 pilotos
+                                    </p>
+                                  </div>
+
+                                  <button
+                                    onClick={() => handleJoinOnlineRoom(r.code)}
+                                    disabled={!onlineReady}
+                                    className={`px-3 py-1.5 rounded-lg bg-cyan-400 text-slate-950 font-extrabold text-xs ${
+                                      onlineReady
+                                        ? 'hover:bg-cyan-300 cursor-pointer'
+                                        : 'opacity-40 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    Entrar
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      {/* STEP 2 · YOUR ROOM, VISIBLE BEFORE CREATING */}
+                      <div>
+                        <button
+                          onClick={() => {
+                            setRoomStep(1);
+                            audio.playBeep(420, 0.05, 'sine');
+                          }}
+                          className="text-[11px] font-bold text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          Volver
+                        </button>
+                        <span className="inline-block text-[10px] font-mono font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-2 py-0.5 rounded-md uppercase mt-2">
+                          Paso 2 · Tu sala
+                        </span>
+                        <h3 className="text-white font-extrabold text-base sm:text-lg mt-2">
+                          Así será tu sala
+                        </h3>
+                      </div>
+
+                      <div className="bg-slate-950 border border-cyan-500/40 rounded-xl p-3.5 flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm text-slate-200">
+                            Circuito:{' '}
+                            <strong className="text-white">
+                              {(tracks.find((t) => t.id === draftTrackId) || selectedTrack).name}
+                            </strong>{' '}
+                            · {draftLaps} {draftLaps === 1 ? 'vuelta' : 'vueltas'} ·{' '}
+                            {weatherLabelEs(draftWeather)}
+                          </p>
+                          <button
+                            onClick={() => setDraftEditing((v) => !v)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+                          >
+                            {draftEditing ? 'Listo' : 'Cambiar'}
+                          </button>
+                        </div>
+
+                        {draftEditing && (
+                          <div className="flex flex-wrap items-center gap-2 bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
+                            <select
+                              value={draftTrackId}
+                              onChange={(e) => setDraftTrackId(e.target.value)}
+                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white"
+                            >
+                              {tracks.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={draftLaps}
+                              onChange={(e) => setDraftLaps(Number(e.target.value))}
+                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-amber-300"
+                            >
+                              <option value={1}>1 Vuelta</option>
+                              <option value={2}>2 Vueltas</option>
+                              <option value={3}>3 Vueltas</option>
+                            </select>
+
+                            <select
+                              value={draftWeather}
+                              onChange={(e) => setDraftWeather(e.target.value as WeatherCondition)}
+                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-cyan-300"
+                            >
+                              <option value="dry">☀️ Asfalto Seco</option>
+                              <option value="rain">🌧️ Lluvia Wet GP</option>
+                            </select>
+                          </div>
+                        )}
+
+                        <button
+                          onClick={handleCreateOnlineRoom}
+                          disabled={!onlineReady}
+                          className={`w-full py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md ${
+                            onlineReady ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
+                          }`}
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          Crear sala y compartir código
+                        </button>
+                        <p className="text-[11px] text-slate-400 text-center">
+                          Al crearla verás el código de 4 caracteres y podrás enviar la invitación con
+                          un enlace que deja el código ya puesto.
+                        </p>
+                        {connState === 'connecting' && (
+                          <p className="text-[11px] font-mono text-amber-300 text-center">
+                            Conectando con el servidor de salas…
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
               ) : (
                 /* ACTIVE ONLINE ROOM LOBBY */
                 <div className="bg-slate-950 border border-cyan-500/40 rounded-xl p-3.5 sm:p-4 flex flex-col gap-3">
@@ -736,6 +1090,29 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-400">
                           Comparte el código <strong className="text-cyan-300 font-mono">{room.code}</strong> para que otros dispositivos se unan a la parrilla.
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                          <button
+                            onClick={() => handleCopyCode(room.code)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedCode === room.code ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            Copiar código
+                          </button>
+                          <button
+                            onClick={() => handleShareInvite(room.code)}
+                            className="px-2.5 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            Compartir invitación
+                          </button>
+                          {inviteFeedback && (
+                            <span className="text-[11px] font-bold text-emerald-300">{inviteFeedback}</span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -858,25 +1235,32 @@ export const OnlineHubModal: React.FC<OnlineHubModalProps> = ({
                   {/* LAUNCH MULTIPLAYER RACE BUTTON */}
                   <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2">
                     <span className="text-xs text-slate-400">
-                      {room.players.length === 1
-                        ? 'Puedes esperar a que entren más amigos con el código o iniciar ya (se completará la parrilla con IA F1).'
-                        : `${room.players.length} dispositivos conectados listos para trazar su estrategia.`}
+                      {isHost
+                        ? lobbyStatusLine(room.players.length)
+                        : guestWaitingLine(
+                            room.players.find((p) => p.id === room.hostId)?.name || ''
+                          )}
                     </span>
 
                     {isHost ? (
-                      <button
-                        onClick={() => {
-                          audio.playBeep(880, 0.12, 'sine');
-                          onlineClient.startOnlineDrawingPhase();
-                        }}
-                        className={`w-full sm:w-auto px-5 py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg`}
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        Iniciar GP Online en Todos los Dispositivos
-                      </button>
+                      <div className="flex flex-col items-stretch sm:items-end gap-1.5 w-full sm:w-auto">
+                        <button
+                          onClick={() => {
+                            audio.playBeep(880, 0.12, 'sine');
+                            onlineClient.startOnlineDrawingPhase();
+                          }}
+                          className={`w-full sm:w-auto px-5 py-2.5 rounded-xl ${PRIMARY_CTA_CLASS} font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-lg`}
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          ¡A dibujar! Empezar la carrera
+                        </button>
+                        <span className="text-[11px] text-slate-400 max-w-xs sm:text-right">
+                          {HOST_START_MICROTEXT}
+                        </span>
+                      </div>
                     ) : (
                       <div className="text-xs font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-3 py-2 rounded-xl">
-                        Esperando a que el anfitrión inicie la fase de trazado...
+                        Esperando a que el anfitrión le dé a empezar...
                       </div>
                     )}
                   </div>
