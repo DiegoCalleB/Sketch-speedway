@@ -5,8 +5,11 @@ import {
   DOWNGRADE_AFTER_MS,
   GOOD_FRAME_MS,
   UPGRADE_AFTER_MS,
+  DRAW_DPR_CAP,
   createGovernorState,
   effectiveDpr,
+  effectivePhaseDpr,
+  phaseRenderProfile,
   qualityForLevel,
   stepGovernor,
   updateFrameEma,
@@ -62,6 +65,47 @@ describe('qualityForLevel / effectiveDpr', () => {
   it('effectiveDpr guards against broken device ratios', () => {
     expect(effectiveDpr('high', 'desktop', 0)).toBe(1);
     expect(effectiveDpr('high', 'desktop', Number.NaN)).toBe(1);
+  });
+});
+
+describe('phaseRenderProfile (Puerto C: perfil de fase de dibujo)', () => {
+  it('racing is exactly the governor profile, shadow map live', () => {
+    for (const level of ['high', 'medium', 'low'] as const) {
+      for (const device of ['mobile', 'desktop'] as const) {
+        const p = phaseRenderProfile(level, device, 'racing');
+        expect(p.dprCap).toBe(qualityForLevel(level, device).dprCap);
+        expect(p.postTier).toBe(qualityForLevel(level, device).postTier);
+        expect(p.freezeShadowMap).toBe(false);
+      }
+    }
+  });
+
+  it('drawing caps DPR at DRAW_DPR_CAP and never raises a lower racing cap', () => {
+    expect(phaseRenderProfile('high', 'mobile', 'drawing').dprCap).toBe(DRAW_DPR_CAP);
+    expect(phaseRenderProfile('high', 'desktop', 'drawing').dprCap).toBe(DRAW_DPR_CAP);
+    expect(phaseRenderProfile('medium', 'desktop', 'drawing').dprCap).toBe(DRAW_DPR_CAP);
+    // 'low' mobile already caps at 1: drawing must not raise it back up.
+    expect(phaseRenderProfile('low', 'mobile', 'drawing').dprCap).toBe(1);
+    expect(phaseRenderProfile('low', 'desktop', 'drawing').dprCap).toBe(DRAW_DPR_CAP);
+  });
+
+  it('drawing forces the direct post tier and freezes the shadow map at every level', () => {
+    for (const level of ['high', 'medium', 'low'] as const) {
+      for (const device of ['mobile', 'desktop'] as const) {
+        const p = phaseRenderProfile(level, device, 'drawing');
+        expect(p.postTier).toBe('direct');
+        expect(p.freezeShadowMap).toBe(true);
+      }
+    }
+  });
+
+  it('effectivePhaseDpr clamps by the phase cap and guards broken ratios', () => {
+    expect(effectivePhaseDpr('high', 'mobile', 'drawing', 3)).toBe(DRAW_DPR_CAP);
+    expect(effectivePhaseDpr('high', 'mobile', 'racing', 3)).toBe(1.5);
+    expect(effectivePhaseDpr('high', 'desktop', 'drawing', 1.1)).toBe(1.1);
+    expect(effectivePhaseDpr('low', 'mobile', 'drawing', 3)).toBe(1);
+    expect(effectivePhaseDpr('high', 'desktop', 'drawing', 0)).toBe(1);
+    expect(effectivePhaseDpr('high', 'desktop', 'drawing', Number.NaN)).toBe(1);
   });
 });
 
