@@ -66,6 +66,71 @@ export function qualityForLevel(level: QualityLevel, device: QualityDevice): Qua
   return PROFILES[level][device];
 }
 
+// ---------------------------------------------------------------------------
+// Phase render profile (Puerto C del plan §36.5, referencia: el
+// getRenderProfile por fase de la reconstrucción de AI Studio v2).
+//
+// The top-down DRAWING view is the most expensive frame in the game (§20.1.1):
+// it frames the whole circuit with the full racing pipeline, yet the scene
+// there is essentially static — cars sit on the grid, the sun does not move,
+// and the only motion is the camera follow and the stroke being drawn. The
+// racing profile therefore wastes three things in that phase:
+//   - fill rate: it renders at the racing DPR cap (1.5 mobile / 2 desktop);
+//   - a full shadow-map depth pass of the whole ±475-extent scene per frame;
+//   - the post-processing composer (bloom/CAS) where the governor allows it.
+// The drawing profile caps DPR at DRAW_DPR_CAP, forces the direct post tier
+// (the two-layer direct render, no composer) and FREEZES the shadow map:
+// GameCanvas renders it once (needsUpdate) and stops re-rendering it while
+// drawing. A frozen map is visually exact here — static light, static cars —
+// and it avoids the material recompiles a castShadow toggle would cause at
+// every phase flip. Racing keeps the governor's own profile untouched.
+// Frameloop 'demand' was considered and deliberately NOT adopted: the drawing
+// camera follows the stroke tip with smoothed motion and weather/particles
+// animate continuously, so demand rendering would freeze visible animation
+// unless every consumer invalidated — parked in the audit (§39) instead.
+// ---------------------------------------------------------------------------
+
+export type GamePhaseKind = 'drawing' | 'racing';
+
+/** DPR cap while drawing: below every racing cap except 'low' mobile (1). */
+export const DRAW_DPR_CAP = 1.25;
+
+export interface PhaseRenderProfile {
+  /** DPR cap for the phase (before clamping by the device ratio). */
+  dprCap: number;
+  /** Post-processing tier for the phase. */
+  postTier: PostTier;
+  /** True while drawing: render the shadow map once and freeze it. */
+  freezeShadowMap: boolean;
+}
+
+export function phaseRenderProfile(
+  level: QualityLevel,
+  device: QualityDevice,
+  phase: GamePhaseKind
+): PhaseRenderProfile {
+  const base = qualityForLevel(level, device);
+  if (phase === 'racing') {
+    return { dprCap: base.dprCap, postTier: base.postTier, freezeShadowMap: false };
+  }
+  return {
+    dprCap: Math.min(base.dprCap, DRAW_DPR_CAP),
+    postTier: 'direct',
+    freezeShadowMap: true
+  };
+}
+
+/** Effective Canvas DPR for a phase: device ratio clamped by the phase cap. */
+export function effectivePhaseDpr(
+  level: QualityLevel,
+  device: QualityDevice,
+  phase: GamePhaseKind,
+  devicePixelRatio: number
+): number {
+  const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return Math.max(1, Math.min(ratio, phaseRenderProfile(level, device, phase).dprCap));
+}
+
 /** Effective Canvas DPR: the device ratio clamped by the level's cap, never below 1. */
 export function effectiveDpr(
   level: QualityLevel,

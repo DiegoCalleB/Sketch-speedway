@@ -49,8 +49,8 @@ import {
 import { PRIMARY_CTA_CLASS } from '../utils/uiTheme';
 import {
   createGovernorState,
-  effectiveDpr,
-  qualityForLevel,
+  effectivePhaseDpr,
+  phaseRenderProfile,
   stepGovernor,
   updateFrameEma,
   type GovernorState,
@@ -279,6 +279,35 @@ const FrameGovernorMeter: React.FC<{
   return null;
 };
 
+// ---------------------------------------------------------------------------
+// ShadowMapFreeze (Puerto C) — while the phase profile says the shadow map
+// is frozen (drawing phase), render it exactly once per scene and stop the
+// per-frame shadow depth pass over the whole circuit. The drawing scene is
+// static (parked cars, fixed sun), so the frozen map is visually identical;
+// freezing via autoUpdate (instead of toggling light castShadow) avoids the
+// material recompiles a shadow-count change would trigger at every phase
+// flip. `refreshKey` is the scene load key: a new circuit/lighting/weather
+// re-renders the map once even if the freeze never lifted.
+// ---------------------------------------------------------------------------
+const ShadowMapFreeze: React.FC<{ frozen: boolean; refreshKey: string }> = ({
+  frozen,
+  refreshKey
+}) => {
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    if (frozen) {
+      gl.shadowMap.autoUpdate = false;
+      gl.shadowMap.needsUpdate = true;
+    } else {
+      gl.shadowMap.autoUpdate = true;
+    }
+    return () => {
+      gl.shadowMap.autoUpdate = true;
+    };
+  }, [gl, frozen, refreshKey]);
+  return null;
+};
+
 interface GameCanvasProps {
   track: Track;
   players: Player[];
@@ -395,8 +424,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [devicePixelRatio] = useState<number>(() =>
     typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
   );
-  const canvasDpr = effectiveDpr(appliedQuality, governorDevice, devicePixelRatio);
-  const postTier = qualityForLevel(appliedQuality, governorDevice).postTier;
+  // Phase render profile (Puerto C, §36.5): the drawing phase renders with
+  // a capped DPR, the direct post tier and a frozen shadow map — the scene
+  // there is static, so the racing pipeline's per-frame shadow pass and
+  // composer are pure waste. Racing keeps the governor profile untouched.
+  // Phase flips are already governor safe moments, so applying the profile
+  // directly off `phase` can never land mid-stroke or mid-curve.
+  const phaseProfile = phaseRenderProfile(appliedQuality, governorDevice, phase);
+  const canvasDpr = effectivePhaseDpr(appliedQuality, governorDevice, phase, devicePixelRatio);
+  const postTier = phaseProfile.postTier;
 
   // 3D TV Broadcast Replay states
   const isReplaying = useGameStore((s) => s.isReplaying);
@@ -2702,6 +2738,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           />
 
           <FrameGovernorMeter meterRef={governorMeterRef} onTarget={handleGovernorTarget} />
+
+          <ShadowMapFreeze frozen={phaseProfile.freezeShadowMap} refreshKey={sceneLoadKey} />
 
           <SceneWarmupGate
             key={sceneLoadKey}
