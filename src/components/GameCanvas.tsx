@@ -58,6 +58,7 @@ import {
   type QualityLevel
 } from '../utils/qualityGovernor';
 import { audio } from '../utils/audio';
+import { lodCapForQuality } from '../utils/carLod';
 import { haptics } from '../utils/haptics';
 import {
   Play,
@@ -2669,6 +2670,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 bankAngle={gridSurf.bankAngleRad}
                 isDrifting={false}
                 isBraking={false}
+                lodQualityCap={lodCapForQuality(appliedQuality)}
                 name={p.name}
                 active={isActiveCar}
                 speed={0}

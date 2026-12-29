@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { RaceCarState, Track, WeatherCondition } from '../../types';
 import { getTrackSurfaceInfo } from '../../utils/tracks';
+import { selectCarLod, type CarLodLevel } from '../../utils/carLod';
 import { CARS_RENDER_LAYER } from './renderLayers';
 
 interface Car3DProps {
@@ -30,6 +31,8 @@ interface Car3DProps {
   speed?: number;
   showLabel?: boolean;
   carNumber?: number;
+  /** Coarsest car LOD the quality governor allows (utils/carLod). */
+  lodQualityCap?: CarLodLevel;
 }
 
 // High-detail procedural woven carbon-fiber albedo + tangent normal map
@@ -645,7 +648,8 @@ export const Car3D: React.FC<Car3DProps> = ({
   active = false,
   speed = 0,
   showLabel = false,
-  carNumber = 1
+  carNumber = 1,
+  lodQualityCap = 0
 }) => {
   const { gl } = useThree();
   const maxAnisotropy = Math.min(8, gl.capabilities.getMaxAnisotropy());
@@ -682,6 +686,20 @@ export const Car3D: React.FC<Car3DProps> = ({
 
   const smoothYawRef = useRef<number>(-angle);
   const brakeHeatRef = useRef<number>(0);
+  // Car LOD (Puerto A): detail meshes named 'lod-micro' / 'lod-mid' are
+  // culled by camera distance (utils/carLod). Checked a few times a second
+  // inside useFrame; applying a level is a visibility toggle only — no
+  // animated ref, material or geometry is touched.
+  const lodRef = useRef<CarLodLevel>(0);
+  const lodCheckAtRef = useRef<number>(0);
+  const applyCarLod = (level: CarLodLevel) => {
+    const root = rootGroupRef.current;
+    if (!root) return;
+    root.traverse((obj) => {
+      if (obj.name === 'lod-micro') obj.visible = level === 0;
+      else if (obj.name === 'lod-mid') obj.visible = level < 2;
+    });
+  };
   // Track currently applied 3D vertex deformation so we only update BufferGeometry on impact changes
   const appliedDamageRef = useRef({
     front: 0,
@@ -830,6 +848,18 @@ export const Car3D: React.FC<Car3DProps> = ({
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const elapsed = state.clock.getElapsedTime();
+
+    // Car LOD (Puerto A): re-evaluate ~4×/s from the camera distance to this
+    // car; the selector's hysteresis bands keep detail from popping.
+    if (elapsed - lodCheckAtRef.current > 0.25 && rootGroupRef.current) {
+      lodCheckAtRef.current = elapsed;
+      const dist = state.camera.position.distanceTo(rootGroupRef.current.position);
+      const nextLod = selectCarLod(dist, lodRef.current, { qualityCap: lodQualityCap });
+      if (nextLod !== lodRef.current) {
+        lodRef.current = nextLod;
+        applyCarLod(nextLod);
+      }
+    }
 
     // Direct 60/120fps physics-ref synchronization during 'racing' (zero React reconciliation lag!)
     let liveSpeed = speed;
@@ -1251,7 +1281,7 @@ export const Car3D: React.FC<Car3DProps> = ({
     return (
       <group>
         {/* Stationary Carbon-Fiber Aerodynamic Brake Scoop & Wheel Wake Deflector */}
-        <mesh position={[0.15, -sideSign * (width * 0.44), 0.28]}>
+        <mesh name="lod-mid" position={[0.15, -sideSign * (width * 0.44), 0.28]}>
           <boxGeometry args={[radius * 1.02, 0.2, radius * 1.22]} />
           <meshStandardMaterial
             map={carbonMaps.map}
@@ -1262,7 +1292,7 @@ export const Car3D: React.FC<Car3DProps> = ({
         </mesh>
 
         {/* Stationary Brembo 6-Piston Racing Brake Caliper */}
-        <mesh position={[-radius * 0.36, -sideSign * (width * 0.32), 0.12]}>
+        <mesh name="lod-mid" position={[-radius * 0.36, -sideSign * (width * 0.32), 0.12]}>
           <boxGeometry args={[0.38, 0.32, 0.65]} />
           <meshPhysicalMaterial
             color="#ef4444"
@@ -1327,7 +1357,7 @@ export const Car3D: React.FC<Car3DProps> = ({
           </mesh>
 
           {/* Pirelli P-Zero Sidewall Compound Graphics Disc */}
-          <mesh position={[0, sideSign * (width * 0.51), 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <mesh name="lod-mid" position={[0, sideSign * (width * 0.51), 0]} rotation={[Math.PI / 2, 0, 0]}>
             <circleGeometry args={[radius * 0.96, 28]} />
             <meshStandardMaterial
               map={tireSidewallTex}
@@ -1339,7 +1369,7 @@ export const Car3D: React.FC<Car3DProps> = ({
           </mesh>
 
           {/* Deep-Dish Anisotropic Brushed Metallic 18" BBS/OZ Aero Wheel Rim Face */}
-          <mesh position={[0, sideSign * (width * 0.49), 0]}>
+          <mesh name="lod-mid" position={[0, sideSign * (width * 0.49), 0]}>
             <cylinderGeometry args={[radius * 0.62, radius * 0.56, 0.12, 20]} />
             <meshPhysicalMaterial
               color="#222a38"
@@ -1350,7 +1380,7 @@ export const Car3D: React.FC<Car3DProps> = ({
             />
           </mesh>
           {/* Center-Lock Anodized Gold Wheel Nut */}
-          <mesh position={[0, sideSign * (width * 0.54), 0]}>
+          <mesh name="lod-mid" position={[0, sideSign * (width * 0.54), 0]}>
             <cylinderGeometry args={[radius * 0.17, radius * 0.19, 0.14, 6]} />
             <meshStandardMaterial color="#f59e0b" roughness={0.16} metalness={0.96} />
           </mesh>
@@ -1358,6 +1388,7 @@ export const Car3D: React.FC<Car3DProps> = ({
           {[0, Math.PI / 3, (Math.PI * 2) / 3].map((ang, sIdx) => (
             <mesh
               key={`spoke-${sIdx}`}
+              name="lod-mid"
               position={[0, sideSign * (width * 0.525), 0]}
               rotation={[0, ang, 0]}
             >
@@ -1424,7 +1455,7 @@ export const Car3D: React.FC<Car3DProps> = ({
           </mesh>
           {/* Rear Venturi Diffuser Strakes */}
           {[-1.6, -0.8, 0.8, 1.6].map((yPos, dIdx) => (
-            <mesh key={`diff-strake-${dIdx}`} position={[-5.45, yPos, 0.56]}>
+            <mesh name="lod-micro" key={`diff-strake-${dIdx}`} position={[-5.45, yPos, 0.56]}>
               <boxGeometry args={[1.65, 0.1, 0.46]} />
               <meshStandardMaterial map={carbonMaps.map} roughness={0.36} metalness={0.54} />
             </mesh>
@@ -1476,12 +1507,12 @@ export const Car3D: React.FC<Car3DProps> = ({
           </mesh>
 
           {/* Nosecone Aerodynamic Pitot Pressure Sensor Mast & FOM Onboard Nose Camera Pods */}
-          <mesh position={[5.15, 0, 1.24]} rotation={[0, 0.15, 0]}>
+          <mesh name="lod-micro" position={[5.15, 0, 1.24]} rotation={[0, 0.15, 0]}>
             <cylinderGeometry args={[0.025, 0.035, 0.65, 8]} />
             <meshStandardMaterial color="#cbd5e1" roughness={0.18} metalness={0.95} />
           </mesh>
           {[-0.68, 0.68].map((yCam, cIdx) => (
-            <mesh key={`nose-cam-${cIdx}`} position={[5.45, yCam, 0.72]}>
+            <mesh name="lod-micro" key={`nose-cam-${cIdx}`} position={[5.45, yCam, 0.72]}>
               <boxGeometry args={[0.42, 0.28, 0.12]} />
               <meshStandardMaterial map={carbonMaps.map} roughness={0.3} metalness={0.6} />
             </mesh>
@@ -1533,14 +1564,14 @@ export const Car3D: React.FC<Car3DProps> = ({
 
           {/* Engine Cover Cooling Louver Vents (Carbon Detail) */}
           {[-1.25, 1.25].map((ySide, idx) => (
-            <mesh key={`louver-${idx}`} position={[-1.4, ySide, 1.32]} rotation={[0, 0.12, 0]}>
+            <mesh name="lod-micro" key={`louver-${idx}`} position={[-1.4, ySide, 1.32]} rotation={[0, 0.12, 0]}>
               <boxGeometry args={[2.1, 0.42, 0.06]} />
               <meshStandardMaterial map={carbonMaps.map} roughness={0.45} metalness={0.4} />
             </mesh>
           ))}
 
           {/* Championship White & Carbon Livery Pin-Striping along Nosecone */}
-          <mesh position={[3.95, 0, 1.25]} rotation={[0, 0.14, 0]}>
+          <mesh name="lod-micro" position={[3.95, 0, 1.25]} rotation={[0, 0.14, 0]}>
             <boxGeometry args={[5.3, 0.24, 0.04]} />
             <meshStandardMaterial color="#f8fafc" roughness={0.14} metalness={0.45} />
           </mesh>
@@ -1552,7 +1583,7 @@ export const Car3D: React.FC<Car3DProps> = ({
               ref={idx === 0 ? leftMirrorGroupRef : rightMirrorGroupRef}
               position={[1.75, yMir, 1.62]}
             >
-              <mesh>
+              <mesh name="lod-mid">
                 <boxGeometry args={[0.38, 0.62, 0.24]} />
                 <meshPhysicalMaterial
                   color={color}
@@ -1561,7 +1592,7 @@ export const Car3D: React.FC<Car3DProps> = ({
                   clearcoat={1.0}
                 />
               </mesh>
-              <mesh position={[-0.2, 0, 0]}>
+              <mesh name="lod-mid" position={[-0.2, 0, 0]}>
                 <boxGeometry args={[0.04, 0.52, 0.18]} />
                 <meshStandardMaterial color="#e2e8f0" roughness={0.04} metalness={1.0} />
               </mesh>
@@ -1579,7 +1610,7 @@ export const Car3D: React.FC<Car3DProps> = ({
           </mesh>
           {[-2.35, 2.35].map((yBarge, bIdx) => (
             <group key={`bargeboard-${bIdx}`} position={[2.45, yBarge, 0.66]}>
-              <mesh rotation={[0, 0, yBarge < 0 ? 0.24 : -0.24]} castShadow>
+              <mesh name="lod-micro" rotation={[0, 0, yBarge < 0 ? 0.24 : -0.24]} castShadow>
                 <boxGeometry args={[1.65, 0.08, 0.62]} />
                 <meshStandardMaterial
                   map={carbonMaps.map}
@@ -1588,7 +1619,7 @@ export const Car3D: React.FC<Car3DProps> = ({
                   metalness={0.56}
                 />
               </mesh>
-              <mesh position={[0.45, yBarge < 0 ? -0.18 : 0.18, -0.14]} rotation={[0, 0, yBarge < 0 ? 0.18 : -0.18]}>
+              <mesh name="lod-micro" position={[0.45, yBarge < 0 ? -0.18 : 0.18, -0.14]} rotation={[0, 0, yBarge < 0 ? 0.18 : -0.18]}>
                 <boxGeometry args={[1.15, 0.06, 0.34]} />
                 <meshStandardMaterial map={carbonMaps.map} roughness={0.32} metalness={0.54} />
               </mesh>
@@ -1636,11 +1667,11 @@ export const Car3D: React.FC<Car3DProps> = ({
             />
           </mesh>
           <group position={[-1.4, 0, 2.54]}>
-            <mesh castShadow>
+            <mesh name="lod-micro" castShadow>
               <boxGeometry args={[0.45, 0.18, 0.42]} />
               <meshStandardMaterial color="#0f172a" roughness={0.38} />
             </mesh>
-            <mesh position={[0, 0, 0.2]}>
+            <mesh name="lod-micro" position={[0, 0, 0.2]}>
               <boxGeometry args={[0.42, 1.48, 0.16]} />
               <meshStandardMaterial
                 color={color}
@@ -1700,25 +1731,25 @@ export const Car3D: React.FC<Car3DProps> = ({
           <mesh geometry={haloCurveGeo} castShadow>
             <meshStandardMaterial color="#1e293b" roughness={0.18} metalness={0.92} />
           </mesh>
-          <mesh position={[1.82, 0, 1.72]} rotation={[0, -0.35, 0]} castShadow>
+          <mesh name="lod-mid" position={[1.82, 0, 1.72]} rotation={[0, -0.35, 0]} castShadow>
             <cylinderGeometry args={[0.09, 0.11, 0.65, 8]} />
             <meshStandardMaterial color="#1e293b" roughness={0.18} metalness={0.92} />
           </mesh>
 
           {/* Carbon Double-Wishbone Suspension Arms */}
-          <mesh position={[4.15, 0, 0.88]}>
+          <mesh name="lod-micro" position={[4.15, 0, 0.88]}>
             <boxGeometry args={[0.28, 6.2, 0.1]} />
             <meshStandardMaterial map={carbonMaps.map} roughness={0.38} metalness={0.52} />
           </mesh>
-          <mesh position={[3.95, 0, 0.56]}>
+          <mesh name="lod-micro" position={[3.95, 0, 0.56]}>
             <boxGeometry args={[0.24, 6.1, 0.09]} />
             <meshStandardMaterial map={carbonMaps.map} roughness={0.38} metalness={0.52} />
           </mesh>
-          <mesh position={[-3.95, 0, 0.9]}>
+          <mesh name="lod-micro" position={[-3.95, 0, 0.9]}>
             <boxGeometry args={[0.34, 6.3, 0.12]} />
             <meshStandardMaterial map={carbonMaps.map} roughness={0.38} metalness={0.52} />
           </mesh>
-          <mesh position={[-3.75, 0, 0.58]}>
+          <mesh name="lod-micro" position={[-3.75, 0, 0.58]}>
             <boxGeometry args={[0.28, 6.2, 0.1]} />
             <meshStandardMaterial map={carbonMaps.map} roughness={0.38} metalness={0.52} />
           </mesh>
@@ -1798,7 +1829,7 @@ export const Car3D: React.FC<Car3DProps> = ({
               <cylinderGeometry args={[0.26, 0.28, 0.55, 12]} />
               <meshStandardMaterial color="#94a3b8" roughness={0.18} metalness={0.98} />
             </mesh>
-            <mesh position={[0.38, 0, 0.34]} rotation={[0, 0, Math.PI / 2]}>
+            <mesh name="lod-mid" position={[0.38, 0, 0.34]} rotation={[0, 0, Math.PI / 2]}>
               <cylinderGeometry args={[0.36, 0.38, 0.26, 12]} />
               <meshPhysicalMaterial color="#d97706" roughness={0.24} metalness={0.95} iridescence={0.45} />
             </mesh>
