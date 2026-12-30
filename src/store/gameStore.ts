@@ -3,6 +3,7 @@ import { GamePhase, Track, Player, CarType, CarStats, Point, AIArchetype, RaceRe
 import { TRACKS, getDefaultTrack, getTrackById } from '../utils/tracks';
 import { loadLastTrackId, loadSetup } from '../utils/progress';
 import { loadPlayerHistory, resolveBootConfig } from '../utils/firstRun';
+import { resolveDemoEntry } from '../utils/demoMode';
 import {
   applyRaceLine,
   canOfferSameLineRematch,
@@ -100,6 +101,7 @@ interface GameState {
       aiArchetype?: AIArchetype;
     }[]
   ) => void;
+  enterDemoMode: () => void;
   setDrawnPath: (playerId: string, path: Point[]) => void;
   addLapPath: (playerId: string, path: Point[]) => void;
   replaceLapPath: (playerId: string, lapIndex: number, path: Point[]) => void;
@@ -218,6 +220,31 @@ export const useGameStore = create<GameState>((set, get) => ({
       isReplaying: false,
       savedRaceLine: null
     });
+  },
+
+  // Modo demo (?demo=1): entrada directa a dibujo con la configuración de
+  // la primera partida guiada, sin pasar por el menú. Solo se invoca desde
+  // App cuando la URL trae el parámetro; sin parámetro esta acción nunca
+  // corre y el arranque es el de siempre. La salida es la habitual
+  // (goToMenu desde el botón MENÚ del lienzo).
+  enterDemoMode: () => {
+    const entry = resolveDemoEntry();
+    set({
+      selectedTrack: getTrackById(entry.trackId) ?? getDefaultTrack(),
+      gameMode: entry.gameMode,
+      totalLaps: entry.totalLaps,
+      lightingPreset: entry.lightingPreset,
+      weather: entry.weather,
+      savedRaceLine: null
+    });
+    get().setupPlayers([
+      {
+        name: entry.playerName,
+        carType: entry.playerCarType,
+        color: entry.playerColor,
+        isAI: false
+      }
+    ]);
   },
 
   setDrawnPath: (playerId, path) => {

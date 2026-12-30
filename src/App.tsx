@@ -1,10 +1,11 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useEffect, useRef } from 'react';
 import { useGameStore, CAR_STATS } from './store/gameStore';
 import { TRACKS } from './utils/tracks';
 import { GameUI } from './components/GameUI';
 import { OfflineIndicator } from './components/PWAControls';
 import { audio } from './utils/audio';
 import { scheduleChunkPrefetch } from './utils/prefetch';
+import { isDemoMode } from './utils/demoMode';
 
 // Code-splitting (Fase 6): GameCanvas is the ONLY entry point to three.js /
 // R3F / drei in the whole graph (verified: `three` is imported solely by
@@ -46,6 +47,19 @@ export default function App() {
       scheduleChunkPrefetch(importGameCanvas);
     }
   }, [phase]);
+
+  // Modo demo (?demo=1): la URL de la demo del portfolio entra directa a la
+  // fase de dibujo (Óvalo, solo, 1 vuelta), sin pasar por el menú. Se
+  // resuelve una sola vez al montar; sin el parámetro esta rama no corre y
+  // el arranque es exactamente el de siempre.
+  const demoCheckedRef = useRef(false);
+  useEffect(() => {
+    if (demoCheckedRef.current) return;
+    demoCheckedRef.current = true;
+    if (isDemoMode(window.location.search)) {
+      useGameStore.getState().enterDemoMode();
+    }
+  }, []);
 
   // Synchronously unlock WebAudio on the very first touch/click so iPhone Safari & Android Chrome play F1 engine audio reliably
   useEffect(() => {
