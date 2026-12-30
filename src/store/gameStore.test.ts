@@ -345,4 +345,28 @@ describe('resets', () => {
     expect(s.savedRaceLine).toBeNull();
     expect(s.activePlayerIndex).toBe(0);
   });
+
+  it('enterDemoMode lands straight in drawing: Óvalo, solo, 1 lap, one human pilot', () => {
+    // Even from a dirty veteran-like state, the demo entry is deterministic.
+    useGameStore.setState({
+      gameMode: 'ai',
+      totalLaps: 3,
+      savedRaceLine: { trackId: 'oval', gameMode: 'solo', totalLaps: 1, lines: {} }
+    });
+    useGameStore.getState().enterDemoMode();
+    const s = useGameStore.getState();
+    expect(s.phase).toBe('drawing');
+    expect(s.selectedTrack.id).toBe('oval');
+    expect(s.gameMode).toBe('solo');
+    expect(s.totalLaps).toBe(1);
+    expect(s.lightingPreset).toBe('day');
+    expect(s.weather).toBe('dry');
+    expect(s.savedRaceLine).toBeNull();
+    expect(s.players).toHaveLength(1);
+    expect(s.players[0].isAI).toBe(false);
+    expect(s.players[0].name).toBe('Piloto F1');
+    expect(s.players[0].carType).toBe('balanced');
+    expect(s.players[0].isReady).toBe(false);
+    expect(s.activePlayerIndex).toBe(0);
+  });
 });
