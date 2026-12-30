@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Particle, WeatherCondition } from '../../types';
+import { CONFETTI_POOL } from '../../utils/confetti';
 
 interface SmokeParticlesProps {
   particles?: Particle[];
@@ -38,6 +39,8 @@ const MAX_RAIN_STREAKS = 480;
 
 const _debrisDummy = new THREE.Object3D();
 const _debrisColor = new THREE.Color();
+const _confettiDummy = new THREE.Object3D();
+const _confettiColor = new THREE.Color();
 const _rainDummy = new THREE.Object3D();
 
 export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
@@ -49,6 +52,7 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
   const smokeRef = useRef<THREE.Points>(null);
   const sparksRef = useRef<THREE.Points>(null);
   const debrisMeshRef = useRef<THREE.InstancedMesh>(null);
+  const confettiMeshRef = useRef<THREE.InstancedMesh>(null);
   const rainMeshRef = useRef<THREE.InstancedMesh>(null);
 
   const {
@@ -118,6 +122,9 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
     if (debrisMeshRef.current) {
       debrisMeshRef.current.count = 0;
     }
+    if (confettiMeshRef.current) {
+      confettiMeshRef.current.count = 0;
+    }
     if (rainMeshRef.current) {
       rainMeshRef.current.count = 0;
     }
@@ -132,7 +139,9 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
     let smokeCount = 0;
     let sparkCount = 0;
     let debrisCount = 0;
+    let confettiCount = 0;
     const debrisMesh = debrisMeshRef.current;
+    const confettiMesh = confettiMeshRef.current;
 
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
@@ -150,6 +159,24 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
           _debrisColor.set(p.color);
           debrisMesh.setColorAt(debrisCount, _debrisColor);
           debrisCount++;
+        }
+        continue;
+      }
+
+      if (p.kind === 'confetti') {
+        // Finish-line paper: thin fluttering quads in their own instanced mesh.
+        // Checked BEFORE the spark colour test: the palette shares #fbbf24.
+        if (confettiMesh && confettiCount < CONFETTI_POOL) {
+          const pz = p.z !== undefined ? p.z : 1.0;
+          _confettiDummy.position.set(p.x, 500 - p.y, Math.max(0.1, pz));
+          _confettiDummy.rotation.set(p.rotX || 0, p.rotY || 0, p.rotZ || 0);
+          const s = p.size * (0.35 + 0.65 * alpha);
+          _confettiDummy.scale.set(s * 0.62, s * 0.44, Math.max(0.02, s * 0.05));
+          _confettiDummy.updateMatrix();
+          confettiMesh.setMatrixAt(confettiCount, _confettiDummy.matrix);
+          _confettiColor.set(p.color);
+          confettiMesh.setColorAt(confettiCount, _confettiColor);
+          confettiCount++;
         }
         continue;
       }
@@ -223,6 +250,14 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
       }
     }
 
+    if (confettiMesh) {
+      confettiMesh.count = confettiCount;
+      if (confettiCount > 0) {
+        confettiMesh.instanceMatrix.needsUpdate = true;
+        if (confettiMesh.instanceColor) confettiMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
     // 3D Falling Rain Curtain (1 draw call InstancedMesh scaled by adaptive 60 FPS quality governor)
     const rainMesh = rainMeshRef.current;
     if (rainMesh) {
@@ -288,6 +323,17 @@ export const SmokeParticles: React.FC<SmokeParticlesProps> = ({
       >
         <boxGeometry args={[1.0, 1.0, 1.0]} />
         <meshStandardMaterial roughness={0.28} metalness={0.62} />
+      </instancedMesh>
+
+      {/* Finish-Line Confetti Paper (no shadow casting: floating paper
+          shadows would be pure cost and visual noise) */}
+      <instancedMesh
+        ref={confettiMeshRef}
+        args={[undefined, undefined, CONFETTI_POOL]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1.0, 1.0, 1.0]} />
+        <meshStandardMaterial roughness={0.55} metalness={0.0} />
       </instancedMesh>
 
       {/* 3D Wet-Weather Falling Rain Streaks */}

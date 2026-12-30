@@ -163,7 +163,7 @@ export interface Particle {
   life: number;
   maxLife: number;
   // Optional 3D solid carbon-fiber debris chunk or water spray plume kinematics
-  kind?: 'smoke' | 'spark' | 'debris' | 'spray';
+  kind?: 'smoke' | 'spark' | 'debris' | 'spray' | 'confetti';
   z?: number;
   vz?: number;
   rotX?: number;
