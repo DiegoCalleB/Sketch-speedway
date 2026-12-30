@@ -346,10 +346,12 @@ describe('resets', () => {
     expect(s.activePlayerIndex).toBe(0);
   });
 
-  it('enterDemoMode lands straight in drawing: Óvalo, solo, 1 lap, one human pilot', () => {
+  it('enterDemoMode lands straight in drawing: Óvalo, vs IA, 1 lap, human + Apex Master IA', () => {
     // Even from a dirty veteran-like state, the demo entry is deterministic.
+    // La carrera del demo es contra la IA (petición de Diego, 2026-12-30):
+    // el piloto humano y el rival equilibrado por defecto, listos en pista.
     useGameStore.setState({
-      gameMode: 'ai',
+      gameMode: 'solo',
       totalLaps: 3,
       savedRaceLine: { trackId: 'oval', gameMode: 'solo', totalLaps: 1, lines: {} }
     });
@@ -357,16 +359,22 @@ describe('resets', () => {
     const s = useGameStore.getState();
     expect(s.phase).toBe('drawing');
     expect(s.selectedTrack.id).toBe('oval');
-    expect(s.gameMode).toBe('solo');
+    expect(s.gameMode).toBe('ai');
     expect(s.totalLaps).toBe(1);
     expect(s.lightingPreset).toBe('day');
     expect(s.weather).toBe('dry');
     expect(s.savedRaceLine).toBeNull();
-    expect(s.players).toHaveLength(1);
+    expect(s.players).toHaveLength(2);
     expect(s.players[0].isAI).toBe(false);
     expect(s.players[0].name).toBe('Piloto F1');
     expect(s.players[0].carType).toBe('balanced');
     expect(s.players[0].isReady).toBe(false);
+    expect(s.players[1].isAI).toBe(true);
+    expect(s.players[1].name).toBe('Apex Master IA');
+    expect(s.players[1].aiArchetype).toBe('apex_master');
+    expect(s.players[1].carType).toBe('balanced');
+    expect(s.players[1].isReady).toBe(true);
+    expect(s.players[1].color).not.toBe(s.players[0].color);
     expect(s.activePlayerIndex).toBe(0);
   });
 });

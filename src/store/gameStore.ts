@@ -4,6 +4,7 @@ import { TRACKS, getDefaultTrack, getTrackById } from '../utils/tracks';
 import { loadLastTrackId, loadSetup } from '../utils/progress';
 import { loadPlayerHistory, resolveBootConfig } from '../utils/firstRun';
 import { resolveDemoEntry } from '../utils/demoMode';
+import { buildAiRival } from '../utils/aiArchetypes';
 import {
   applyRaceLine,
   canOfferSameLineRematch,
@@ -227,6 +228,11 @@ export const useGameStore = create<GameState>((set, get) => ({
   // App cuando la URL trae el parámetro; sin parámetro esta acción nunca
   // corre y el arranque es el de siempre. La salida es la habitual
   // (goToMenu desde el botón MENÚ del lienzo).
+  // La carrera del demo es contra la IA (petición de Diego, 2026-12-30):
+  // el rival se construye con el mismo buildAiRival del asistente, con el
+  // arquetipo de la entrada demo y el color por defecto del bot en el
+  // asistente (CAR_LIVERY_PALETTE[1], «Rojo GP»); setupPlayers garantiza
+  // que nunca coincida con el color del piloto.
   enterDemoMode: () => {
     const entry = resolveDemoEntry();
     set({
@@ -243,7 +249,8 @@ export const useGameStore = create<GameState>((set, get) => ({
         carType: entry.playerCarType,
         color: entry.playerColor,
         isAI: false
-      }
+      },
+      buildAiRival(entry.aiArchetype, CAR_LIVERY_PALETTE[1].hex)
     ]);
   },
 

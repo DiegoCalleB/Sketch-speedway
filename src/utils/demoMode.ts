@@ -1,5 +1,6 @@
 import { NOVICE_TRACK_ID } from './firstRun';
-import type { CarType, LightingPreset, WeatherCondition } from '../types';
+import { DEFAULT_AI_ARCHETYPE } from './aiArchetypes';
+import type { AIArchetype, CarType, LightingPreset, WeatherCondition } from '../types';
 
 // ---------------------------------------------------------------------------
 // Modo demo (?demo=1) — aprobado por Diego el 2026-12-30 («Haz lo que creas
@@ -7,8 +8,16 @@ import type { CarType, LightingPreset, WeatherCondition } from '../types';
 //
 // Pensado para la demo incrustada del portfolio: quien abre la URL con
 // ?demo=1 entra DIRECTO a la fase de dibujo, sin pasar por el menú, con la
-// configuración de la primera partida guiada (solo, 1 vuelta, Óvalo, día
-// seco) y el piloto por defecto del asistente. Cero toques hasta dibujar.
+// configuración de la primera partida guiada (1 vuelta, Óvalo, día seco) y
+// el piloto por defecto del asistente. Cero toques hasta dibujar.
+//
+// Desde el 2026-12-30 (petición expresa de Diego, 23:58: «La demo de Draw
+// Speed tiene que ser la carrera contra la IA») la carrera del demo es
+// CONTRA LA IA, no en solitario: el rival es el arquetipo equilibrado por
+// defecto del modo Vs IA (Apex Master, DEFAULT_AI_ARCHETYPE), el mismo que
+// el asistente preselecciona. La demo enseña así la pieza central del
+// juego: dibujar tu trazada y correrla contra un rival con presencia real
+// en pista, en el HUD de posiciones y en la clasificación final.
 // La salida es la habitual: el botón MENÚ del lienzo (handleExitToMenu →
 // goToMenu) lleva al menú completo, y desde ahí el juego es el de siempre.
 //
@@ -31,7 +40,9 @@ export function isDemoMode(search: string): boolean {
 
 export interface DemoEntryConfig {
   trackId: string;
-  gameMode: 'solo';
+  gameMode: 'ai';
+  /** El rival del demo: el arquetipo equilibrado por defecto de Vs IA. */
+  aiArchetype: AIArchetype;
   totalLaps: number;
   lightingPreset: LightingPreset;
   weather: WeatherCondition;
@@ -41,15 +52,17 @@ export interface DemoEntryConfig {
 }
 
 /**
- * La entrada demo: los valores de novato de firstRun (solo / 1 vuelta /
- * Óvalo) con luz y clima de fábrica (día, seco) y el piloto por defecto
- * del Paso 3 del asistente (nombre «Piloto F1», coche equilibrado, azul
- * eléctrico de la paleta).
+ * La entrada demo: los valores de novato de firstRun (1 vuelta / Óvalo)
+ * en modo Vs IA contra el arquetipo equilibrado por defecto, con luz y
+ * clima de fábrica (día, seco) y el piloto por defecto del Paso 3 del
+ * asistente (nombre «Piloto F1», coche equilibrado, azul eléctrico de la
+ * paleta).
  */
 export function resolveDemoEntry(): DemoEntryConfig {
   return {
     trackId: NOVICE_TRACK_ID,
-    gameMode: 'solo',
+    gameMode: 'ai',
+    aiArchetype: DEFAULT_AI_ARCHETYPE,
     totalLaps: 1,
     lightingPreset: 'day',
     weather: 'dry',
