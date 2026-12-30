@@ -59,6 +59,7 @@ import {
 } from '../utils/qualityGovernor';
 import { audio } from '../utils/audio';
 import { lodCapForQuality } from '../utils/carLod';
+import { createConfettiBurst, stepConfettiParticle } from '../utils/confetti';
 import { haptics } from '../utils/haptics';
 import {
   Play,
@@ -1470,6 +1471,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           // Completed Final Lap of the Grand Prix!
           car.finished = true;
           car.timeFinished = now - raceStartTimeRef.current;
+          // Finish-line confetti burst when the focused (player) car completes
+          // the race — purely cosmetic, budgeted by the adaptive quality scale.
+          if (car.playerId === (focusedPlayerId || players[0]?.id)) {
+            active_particles.push(
+              ...createConfettiBurst(car.x, car.y, qualityScaleRef.current)
+            );
+          }
           audio.stopEngine(car.playerId);
           audio.stopScreech(car.playerId);
           audio.playBeep(1046.5, 0.22, 'sine');
@@ -1568,6 +1576,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         p.rotX = (p.rotX ?? 0) + (p.vRotX ?? 0) * dtFactor;
         p.rotY = (p.rotY ?? 0) + (p.vRotY ?? 0) * dtFactor;
         p.rotZ = (p.rotZ ?? 0) + (p.vRotZ ?? 0) * dtFactor;
+      } else if (p.kind === 'confetti') {
+        stepConfettiParticle(p, dtFactor);
       }
       p.life += dtFactor;
       p.alpha = Math.max(0, 1 - p.life / p.maxLife);
